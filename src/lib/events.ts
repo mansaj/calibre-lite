@@ -1,0 +1,21 @@
+// Tauri window events, isolated so tests can mock drag-and-drop.
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+type DropPayload = { paths?: string[] };
+
+// Subscribe to files dropped onto the window; returns an unsubscribe function.
+export async function onFileDrop(
+  callback: (paths: string[]) => void,
+): Promise<UnlistenFn> {
+  try {
+    return await listen<DropPayload>("tauri://drag-drop", (event) => {
+      const paths = event.payload?.paths ?? [];
+      if (paths.length > 0) {
+        callback(paths);
+      }
+    });
+  } catch {
+    // No Tauri event bridge (for example a plain browser preview): ignore.
+    return () => {};
+  }
+}

@@ -149,14 +149,33 @@ fn mailer_failure_is_propagated_and_book_stays_unsent() {
 }
 
 #[test]
-fn smtp_error_messages_never_include_credentials() {
-    let mapped = friendly_smtp_message("535 5.7.8 authentication failed for me@example.com");
+fn smtp_error_messages_never_echo_server_text_or_secrets() {
+    // Server responses can echo the username, address or password; none may survive.
+    let mapped = friendly_smtp_message(
+        "535 5.7.8 authentication failed for me@example.com password=hunter2",
+    );
     assert!(mapped.contains("authentication failed"));
     assert!(!mapped.contains("hunter2"));
-    let mapped = friendly_smtp_message("io error: connection refused");
+    assert!(!mapped.contains("me@example.com"));
+
+    let mapped = friendly_smtp_message("io error: connection refused to smtp.example.com");
     assert!(mapped.starts_with("could not connect"));
-    let mapped = friendly_smtp_message("unexpected response 421");
+    assert!(!mapped.contains("smtp.example.com"));
+
+    let mapped = friendly_smtp_message("unexpected response 421 secret-token");
     assert!(mapped.starts_with("sending failed"));
+    assert!(!mapped.contains("secret-token"));
+}
+
+#[test]
+fn clearing_a_field_with_json_null_reaches_update_meta() {
+    use calibre_lite_core::MetaPatch;
+    let patch: MetaPatch = serde_json::from_str(r#"{"series": null, "tag": "kept"}"#).unwrap();
+    assert_eq!(patch.series, Some(None));
+    assert_eq!(patch.tag, Some(Some("kept".to_string())));
+    let absent: MetaPatch = serde_json::from_str("{}").unwrap();
+    assert_eq!(absent.series, None);
+    assert_eq!(absent.tag, None);
 }
 
 #[test]
@@ -166,6 +185,7 @@ fn settings_round_trip_without_storing_the_password() {
     let settings = AppSettings {
         library_path: Some("/books".into()),
         kindle: good_settings(),
+        max_attachment_bytes: 25 * 1024 * 1024,
     };
     store.save(&settings).unwrap();
     secrets.set_password("hunter2").unwrap();

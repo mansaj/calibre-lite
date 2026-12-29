@@ -98,16 +98,15 @@ impl SmtpMailer {
 
 impl Mailer for SmtpMailer {
     fn send(&self, mail: &Outgoing) -> Result<()> {
-        let from = mail
-            .from
-            .parse()
-            .map_err(|e| CoreError::Smtp(format!("invalid sender address {}: {e}", mail.from)))?;
-        let to = mail
-            .to
-            .parse()
-            .map_err(|e| CoreError::Smtp(format!("invalid Kindle address {}: {e}", mail.to)))?;
+        // Error messages never echo addresses, usernames or passwords.
+        let from = mail.from.parse().map_err(|_| {
+            CoreError::Smtp("SMTP username is not a valid email address".to_string())
+        })?;
+        let to = mail.to.parse().map_err(|_| {
+            CoreError::Smtp("Kindle address is not a valid email address".to_string())
+        })?;
         let content_type = ContentType::parse("application/octet-stream")
-            .map_err(|e| CoreError::Smtp(e.to_string()))?;
+            .map_err(|_| CoreError::Smtp("could not build the message".to_string()))?;
         let attachment =
             Attachment::new(mail.filename.clone()).body(mail.bytes.clone(), content_type);
         let email = Message::builder()
@@ -119,7 +118,7 @@ impl Mailer for SmtpMailer {
                     .singlepart(SinglePart::plain("Sent from Calibre Lite.".to_string()))
                     .singlepart(attachment),
             )
-            .map_err(|e| CoreError::Smtp(e.to_string()))?;
+            .map_err(|_| CoreError::Smtp("could not build the message".to_string()))?;
 
         let transport = self.build_transport()?;
         transport.send(&email).map_err(|e| map_smtp_error(&e))?;
@@ -128,7 +127,9 @@ impl Mailer for SmtpMailer {
 
     fn test_connection(&self) -> Result<()> {
         let transport = self.build_transport()?;
-        transport.test_connection().map_err(|e| map_smtp_error(&e))?;
+        transport
+            .test_connection()
+            .map_err(|e| map_smtp_error(&e))?;
         Ok(())
     }
 }
@@ -140,11 +141,8 @@ impl SmtpMailer {
         } else {
             SmtpTransport::starttls_relay(&self.settings.smtp_host)
         }
-        .map_err(|e| {
-            CoreError::Smtp(format!(
-                "could not configure SMTP for {}: {e}",
-                self.settings.smtp_host
-            ))
+        .map_err(|_| {
+            CoreError::Smtp("could not configure SMTP — check the host name and port".to_string())
         })?;
         Ok(builder
             .port(self.settings.smtp_port)
@@ -161,15 +159,29 @@ fn map_smtp_error(err: &lettre::transport::smtp::Error) -> CoreError {
     CoreError::Smtp(friendly_smtp_message(&err.to_string()))
 }
 
-/// Classify an SMTP error string into a user-facing message.
+/// Classify an SMTP error string into a fixed, user-facing message.
+///
+/// The raw server response is deliberately dropped: it can echo the username,
+/// address or other details the UI must not show.
 pub fn friendly_smtp_message(text: &str) -> String {
     let lower = text.to_ascii_lowercase();
-    if lower.contains("authentication") || lower.contains("535") {
+    if lower.contains("authentication")
+        || lower.contains("535")
+        || lower.contains("credentials")
+        || lower.contains("auth")
+    {
         "SMTP authentication failed — check your username and app password".to_string()
-    } else if lower.contains("connect") || lower.contains("dns") || lower.contains("timeout") {
-        format!("could not connect to the SMTP server: {text}")
+    } else if lower.contains("connect")
+        || lower.contains("dns")
+        || lower.contains("timeout")
+        || lower.contains("tls")
+        || lower.contains("handshake")
+    {
+        "could not connect to the SMTP server — check the host, port and network".to_string()
+    } else if lower.contains("recipient") || lower.contains("mailbox") {
+        "the mail server rejected the Kindle address".to_string()
     } else {
-        format!("sending failed: {text}")
+        "sending failed — the mail server rejected the message".to_string()
     }
 }
 

@@ -9,7 +9,7 @@
   }: {
     view: KindleSettingsView | null;
     onsave: (settings: KindleSettings, password: string | null) => Promise<void> | void;
-    ontest: () => Promise<void> | void;
+    ontest: (settings: KindleSettings, password: string | null) => Promise<void> | void;
     onclose: () => void;
   } = $props();
 
@@ -22,28 +22,33 @@
   let busy = $state(false);
   let note = $state<string | null>(null);
 
+  function draft(): KindleSettings | null {
+    if (!kindleAddress.trim().toLowerCase().endsWith("@kindle.com")) {
+      error = "Kindle address must end in @kindle.com";
+      return null;
+    }
+    if (!smtpHost.trim() || !smtpUser.trim() || !Number(smtpPort)) {
+      error = "SMTP host, port and username are required";
+      return null;
+    }
+    return {
+      kindle_address: kindleAddress.trim(),
+      smtp_host: smtpHost.trim(),
+      smtp_port: Number(smtpPort),
+      smtp_user: smtpUser.trim(),
+    };
+  }
+
   async function save() {
     error = null;
     note = null;
-    if (!kindleAddress.trim().toLowerCase().endsWith("@kindle.com")) {
-      error = "Kindle address must end in @kindle.com";
-      return;
-    }
-    if (!smtpHost.trim() || !smtpUser.trim() || !smtpPort) {
-      error = "SMTP host, port and username are required";
+    const settings = draft();
+    if (!settings) {
       return;
     }
     busy = true;
     try {
-      await onsave(
-        {
-          kindle_address: kindleAddress.trim(),
-          smtp_host: smtpHost.trim(),
-          smtp_port: Number(smtpPort),
-          smtp_user: smtpUser.trim(),
-        },
-        password.trim() === "" ? null : password,
-      );
+      await onsave(settings, password.trim() === "" ? null : password);
       password = "";
       note = "Saved";
     } catch (e) {
@@ -56,9 +61,13 @@
   async function test() {
     error = null;
     note = null;
+    const settings = draft();
+    if (!settings) {
+      return;
+    }
     busy = true;
     try {
-      await ontest();
+      await ontest(settings, password.trim() === "" ? null : password);
       note = "SMTP connection succeeded";
     } catch (e) {
       error = String(e);

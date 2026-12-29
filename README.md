@@ -6,11 +6,12 @@ Qt), Svelte 5 front end.
 
 What it does, and nothing else:
 
-- **Import** EPUB, PDF, DOCX and TXT files (folder or drag-in). Title, author and cover are
-  read from the file itself.
+- **Import** EPUB, PDF, DOCX and TXT files via the file picker, a folder (scanned recursively),
+  or by dropping files on the window. Title, author and cover are read from the file itself.
 - **One entry per book**, carrying every format of that book (EPUB + PDF share a title,
   cover and metadata).
-- **Search** by title and author, **open** any book in the OS default reader app.
+- **Search** by title and author; **double-click** a book to open it in the OS default reader
+  app.
 - **Edit** title, author, series and a tag; **Fetch metadata** from Open Library with a
   Google Books fallback.
 - **Send to Kindle** over your own SMTP account: EPUB, PDF, DOCX and TXT only, with the
@@ -58,7 +59,7 @@ LIMIT_MB=25 bash scripts/check-size.sh
 ```
 
 `scripts/check-size.sh` fails if any installer is over 25 MB. GitHub Actions
-(`.github/workflows/build.yml`) runs the checks, then builds `.deb`/`.rpm`/AppImage,
+(`.github/workflows/build.yml`) runs the checks, then builds `.deb`/`.rpm`,
 `.msi`/NSIS `.exe`, and `.app`/`.dmg` bundles on the three operating systems and uploads
 them as artifacts.
 
@@ -85,9 +86,25 @@ scripts/          fixture and icon generators, installer size gate
 docs/plans/       the product and implementation plan behind this release
 ```
 
+## Manual smoke checklist (run on each OS before a release)
+
+1. Fresh launch (no app config): the "Choose your library folder" screen appears.
+2. Pick an empty folder: the empty library with "Import books" / "Import folder" appears.
+3. Import (or drop) `tests/fixtures/sample.epub` and `tests/fixtures/same.pdf`: one card appears
+   with two format badges and the cover image.
+4. Double-click the card: the EPUB opens in the OS default reader.
+5. Edit the title and clear a series/tag: the change sticks after restarting the app.
+6. Fetch metadata: candidates from Open Library appear (or the error is readable).
+7. Send to Kindle with a real Kindle address and SMTP app password: the book arrives; a wrong
+   password shows "SMTP authentication failed" without credentials.
+8. Import a `.mobi`: Send to Kindle refuses it immediately with the accepted-formats message.
+
 ## Known limits
 
 - PDF covers are placeholders; only embedded title/author are read from PDFs.
 - No format conversion: files are stored and sent as-is. Amazon's Send to Kindle accepts
   EPUB, PDF, DOCX and TXT directly.
 - Unsigned installers.
+- Linux ships `.deb` and `.rpm` only. Tauri's AppImage bundler copies WebKitGTK into the
+  image, which produced a 106 MB file and would duplicate the system browser engine; that
+  is outside this app's size budget.

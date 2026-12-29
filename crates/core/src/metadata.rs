@@ -10,10 +10,21 @@ use std::io::{Read, Seek};
 use std::path::Path;
 use zip::ZipArchive;
 
+/// Refuse books larger than this (protects against pathological inputs).
+const MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
+/// Cap for XML entries read out of a zip (container, OPF, DOCX properties).
+const MAX_XML_BYTES: u64 = 4 * 1024 * 1024;
+/// Cap for a cover image read out of an EPUB.
+const MAX_COVER_BYTES: u64 = 20 * 1024 * 1024;
+
 /// Extract metadata from a book file. Unknown extensions fall back to the file name.
 pub fn extract(path: &Path) -> Result<Extracted> {
     if !path.is_file() {
         return Err(CoreError::not_found(path));
+    }
+    let size = std::fs::metadata(path)?.len();
+    if size > MAX_INPUT_BYTES {
+        return Err(CoreError::metadata_at(path, "file is too large to inspect"));
     }
     let ext = util::ext_of(path);
     match ext.as_str() {
@@ -45,11 +56,16 @@ fn read_zip_entry<R: Read + Seek>(
     path: &Path,
 ) -> Result<Option<String>> {
     match archive.by_name(name) {
-        Ok(mut entry) => {
-            let mut text = String::new();
+        Ok(entry) => {
+            let mut raw = Vec::new();
             entry
-                .read_to_string(&mut text)
+                .take(MAX_XML_BYTES + 1)
+                .read_to_end(&mut raw)
                 .map_err(|e| CoreError::metadata_at(path, e))?;
+            if raw.len() as u64 > MAX_XML_BYTES {
+                return Err(CoreError::metadata_at(path, "archive entry is too large"));
+            }
+            let text = String::from_utf8_lossy(&raw).into_owned();
             Ok(Some(text))
         }
         Err(zip::result::ZipError::FileNotFound) => Ok(None),
@@ -83,15 +99,11 @@ fn extract_epub(path: &Path) -> Result<Extracted> {
     // Resolve and read the cover image, when one is declared.
     let mut cover = None;
     if let Some(href) = parsed.cover_href {
-        let base = opf_path.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("");
-        let cover_path = if base.is_empty() {
-            href.clone()
-        } else {
-            format!("{base}/{href}")
-        };
-        if let Ok(mut entry) = archive.by_name(&cover_path) {
+        let cover_path = util::resolve_zip_href(&opf_path, &href);
+        if let Ok(entry) = archive.by_name(&cover_path) {
             let mut data = Vec::new();
-            if entry.read_to_end(&mut data).is_ok() && !data.is_empty() {
+            let read = entry.take(MAX_COVER_BYTES + 1).read_to_end(&mut data);
+            if read.is_ok() && data.len() as u64 <= MAX_COVER_BYTES && !data.is_empty() {
                 let ext = cover_ext(&cover_path, &data);
                 cover = Some(CoverImage { ext, data });
             }
@@ -175,38 +187,13 @@ fn parse_opf(xml: &str) -> OpfInfo {
                     current = Some("creator");
                     text_buf.clear();
                 }
+                "meta" => handle_meta_attrs(&e, &mut cover_id),
+                "item" => handle_item_attrs(&e, &mut manifest),
                 _ => {}
             },
             Ok(Event::Empty(e)) => match local_name(e.name().as_ref()) {
-                "meta" => {
-                    let mut name_attr: Option<String> = None;
-                    let mut content_attr: Option<String> = None;
-                    for attr in e.attributes().flatten() {
-                        match local_name(attr.key.as_ref()) {
-                            "name" => name_attr = attr_value(&attr),
-                            "content" => content_attr = attr_value(&attr),
-                            _ => {}
-                        }
-                    }
-                    if name_attr.as_deref() == Some("cover") {
-                        cover_id = content_attr;
-                    }
-                }
-                "item" => {
-                    let mut id = String::new();
-                    let mut href = String::new();
-                    let mut props = String::new();
-                    for attr in e.attributes().flatten() {
-                        let value = attr_value(&attr).unwrap_or_default();
-                        match local_name(attr.key.as_ref()) {
-                            "id" => id = value,
-                            "href" => href = value,
-                            "properties" => props = value,
-                            _ => {}
-                        }
-                    }
-                    manifest.push((id, href, props));
-                }
+                "meta" => handle_meta_attrs(&e, &mut cover_id),
+                "item" => handle_item_attrs(&e, &mut manifest),
                 _ => {}
             },
             Ok(Event::Text(t)) => {
@@ -252,6 +239,40 @@ fn parse_opf(xml: &str) -> OpfInfo {
         }
     }
     info
+}
+
+fn handle_meta_attrs(e: &quick_xml::events::BytesStart, cover_id: &mut Option<String>) {
+    let mut name_attr: Option<String> = None;
+    let mut content_attr: Option<String> = None;
+    for attr in e.attributes().flatten() {
+        match local_name(attr.key.as_ref()) {
+            "name" => name_attr = attr_value(&attr),
+            "content" => content_attr = attr_value(&attr),
+            _ => {}
+        }
+    }
+    if name_attr.as_deref() == Some("cover") {
+        *cover_id = content_attr;
+    }
+}
+
+fn handle_item_attrs(
+    e: &quick_xml::events::BytesStart,
+    manifest: &mut Vec<(String, String, String)>,
+) {
+    let mut id = String::new();
+    let mut href = String::new();
+    let mut props = String::new();
+    for attr in e.attributes().flatten() {
+        let value = attr_value(&attr).unwrap_or_default();
+        match local_name(attr.key.as_ref()) {
+            "id" => id = value,
+            "href" => href = value,
+            "properties" => props = value,
+            _ => {}
+        }
+    }
+    manifest.push((id, href, props));
 }
 
 fn local_name(qname: &str) -> &str {

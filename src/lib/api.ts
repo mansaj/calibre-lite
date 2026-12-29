@@ -14,6 +14,9 @@ export const setLibrary = (path: string) =>
 export const listBooks = () => invoke<Book[]>("list_books");
 export const importFiles = (paths: string[]) =>
   invoke<Book[]>("import_files", { paths });
+export const importFolder = (path: string) =>
+  invoke<Book[]>("import_folder", { path });
+export const rebuildIndex = () => invoke<Book[]>("rebuild_index");
 export const openBook = (id: string) => invoke<string>("open_book", { id });
 export const updateBook = (id: string, patch: MetaPatch) =>
   invoke<Book>("update_book", { id, patch });
@@ -27,6 +30,7 @@ export const saveKindleSettings = (
   settings: KindleSettings,
   password: string | null,
 ) => invoke<void>("save_kindle_settings", { settings, password });
-export const testSmtp = () => invoke<void>("test_smtp");
+export const testSmtp = (settings: KindleSettings, password: string | null) =>
+  invoke<void>("test_smtp", { settings, password });
 export const sendToKindle = (bookId: string, ext: string) =>
   invoke<void>("send_to_kindle", { bookId, ext });

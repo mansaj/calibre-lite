@@ -43,6 +43,22 @@ async fn import_files(state: Svc<'_>, paths: Vec<String>) -> Result<Vec<Book>, S
         .map_err(err)
 }
 
+/// Import every book file under a folder.
+#[tauri::command]
+async fn import_folder(state: Svc<'_>, path: String) -> Result<Vec<Book>, String> {
+    let svc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || svc.import_folder(&path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err)
+}
+
+/// Rebuild the SQLite index from the library folder.
+#[tauri::command]
+fn rebuild_index(state: Svc<'_>) -> Result<Vec<Book>, String> {
+    state.rebuild_index().map_err(err)
+}
+
 /// Open a book's primary file in the OS default reader and return its path.
 #[tauri::command]
 fn open_book(app: tauri::AppHandle, state: Svc<'_>, id: String) -> Result<String, String> {
@@ -106,11 +122,15 @@ async fn save_kindle_settings(
         .map_err(err)
 }
 
-/// Try an SMTP connection with the stored settings.
+/// Try an SMTP connection with draft settings (or the stored ones when none are given).
 #[tauri::command]
-async fn test_smtp(state: Svc<'_>) -> Result<(), String> {
+async fn test_smtp(
+    state: Svc<'_>,
+    settings: KindleSettings,
+    password: Option<String>,
+) -> Result<(), String> {
     let svc = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || svc.test_smtp())
+    tauri::async_runtime::spawn_blocking(move || svc.test_smtp_with(settings, password))
         .await
         .map_err(|e| e.to_string())?
         .map_err(err)
@@ -145,6 +165,8 @@ pub fn run() {
             set_library,
             list_books,
             import_files,
+            import_folder,
+            rebuild_index,
             open_book,
             update_book,
             fetch_metadata,

@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import App from "./App.svelte";
 import * as api from "./lib/api";
 import * as dialog from "./lib/dialog";
+import * as events from "./lib/events";
 import type { Book, KindleSettingsView } from "./lib/filter";
 
 vi.mock("./lib/api", () => ({
@@ -10,6 +11,8 @@ vi.mock("./lib/api", () => ({
   setLibrary: vi.fn(),
   listBooks: vi.fn(),
   importFiles: vi.fn(),
+  importFolder: vi.fn(),
+  rebuildIndex: vi.fn(),
   openBook: vi.fn(),
   updateBook: vi.fn(),
   fetchMetadata: vi.fn(),
@@ -23,6 +26,10 @@ vi.mock("./lib/api", () => ({
 vi.mock("./lib/dialog", () => ({
   pickDirectory: vi.fn(),
   pickFiles: vi.fn(),
+}));
+
+vi.mock("./lib/events", () => ({
+  onFileDrop: vi.fn(),
 }));
 
 const book: Book = {
@@ -50,6 +57,7 @@ const emptySettings: KindleSettingsView = {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(api.coverDataUrl).mockResolvedValue(null);
+  vi.mocked(events.onFileDrop).mockResolvedValue(() => {});
 });
 
 describe("App", () => {
@@ -186,5 +194,73 @@ describe("App", () => {
     await waitFor(() =>
       expect(screen.getByText(/Could not load the library: database is locked/)).toBeTruthy(),
     );
+  });
+});
+
+describe("App import and send gates", () => {
+  it("imports books from a chosen folder", async () => {
+    vi.mocked(api.getLibraryPath).mockResolvedValue("/home/reader/books");
+    vi.mocked(api.listBooks).mockResolvedValue([]);
+    vi.mocked(dialog.pickDirectory).mockResolvedValue("/home/reader/incoming");
+    vi.mocked(api.importFolder).mockResolvedValue([book]);
+
+    render(App);
+    await waitFor(() => expect(screen.getByTestId("empty-state")).toBeTruthy());
+    await fireEvent.click(screen.getAllByText("Import folder").at(-1)!);
+    await waitFor(() => expect(screen.getByTestId("book-card")).toBeTruthy());
+    expect(api.importFolder).toHaveBeenCalledWith("/home/reader/incoming");
+  });
+
+  it("imports files dropped onto the window", async () => {
+    let drop: ((paths: string[]) => void) | null = null;
+    vi.mocked(events.onFileDrop).mockImplementation(async (cb) => {
+      drop = cb;
+      return () => {};
+    });
+    vi.mocked(api.getLibraryPath).mockResolvedValue("/home/reader/books");
+    vi.mocked(api.listBooks).mockResolvedValue([]);
+    vi.mocked(api.importFiles).mockResolvedValue([book]);
+
+    render(App);
+    await waitFor(() => expect(screen.getByTestId("empty-state")).toBeTruthy());
+    expect(drop).not.toBeNull();
+    drop!(["/tmp/dragged.epub"]);
+    await waitFor(() => expect(screen.getByTestId("book-card")).toBeTruthy());
+    expect(api.importFiles).toHaveBeenCalledWith(["/tmp/dragged.epub"]);
+  });
+
+  it("refuses a MOBI book before asking for settings", async () => {
+    const mobiBook: Book = {
+      ...book,
+      formats: [{ ext: "mobi", filename: "old.mobi", bytes: 10 }],
+    };
+    vi.mocked(api.getLibraryPath).mockResolvedValue("/home/reader/books");
+    vi.mocked(api.listBooks).mockResolvedValue([mobiBook]);
+
+    render(App);
+    await waitFor(() => expect(screen.getByTestId("book-card")).toBeTruthy());
+    await fireEvent.click(screen.getByText("Send to Kindle"));
+    await waitFor(() =>
+      expect(
+        screen.getByText("Kindle accepts EPUB, PDF, DOCX and TXT files; .mobi is not supported"),
+      ).toBeTruthy(),
+    );
+    expect(api.getKindleSettings).not.toHaveBeenCalled();
+    expect(api.sendToKindle).not.toHaveBeenCalled();
+  });
+
+  it("shows the error and refreshes the list when an import fails", async () => {
+    vi.mocked(api.getLibraryPath).mockResolvedValue("/home/reader/books");
+    vi.mocked(api.listBooks)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([book]);
+    vi.mocked(dialog.pickFiles).mockResolvedValue(["/tmp/a.epub", "/tmp/bad.epub"]);
+    vi.mocked(api.importFiles).mockRejectedValue("could not read metadata: b.epub");
+
+    render(App);
+    await waitFor(() => expect(screen.getByTestId("empty-state")).toBeTruthy());
+    await fireEvent.click(screen.getAllByText("Import books")[0]);
+    await waitFor(() => expect(screen.getByTestId("book-card")).toBeTruthy());
+    expect(screen.getByText(/could not read metadata/)).toBeTruthy();
   });
 });

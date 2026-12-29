@@ -1,6 +1,15 @@
 //! Domain types shared by the library, the index and the UI boundary.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+/// Distinguish "field absent" (`None`) from JSON `null` (`Some(None)`), so
+/// `{"series": null}` clears a field while `{}` leaves it unchanged.
+fn double_option<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
+}
 
 /// A book identity: the directory name inside the library folder.
 pub type BookId = String;
@@ -57,7 +66,9 @@ pub struct Book {
 pub struct MetaPatch {
     pub title: Option<String>,
     pub author: Option<String>,
+    #[serde(default, deserialize_with = "double_option")]
     pub series: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
     pub tag: Option<Option<String>>,
 }
 
@@ -112,11 +123,28 @@ impl Default for KindleSettings {
     }
 }
 
+fn default_max_attachment_bytes() -> u64 {
+    25 * 1024 * 1024
+}
+
 /// Persisted app settings.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSettings {
     #[serde(default)]
     pub library_path: Option<String>,
     #[serde(default)]
     pub kindle: KindleSettings,
+    /// Mail attachment ceiling for Send to Kindle; defaults to 25 MiB.
+    #[serde(default = "default_max_attachment_bytes")]
+    pub max_attachment_bytes: u64,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            library_path: None,
+            kindle: KindleSettings::default(),
+            max_attachment_bytes: default_max_attachment_bytes(),
+        }
+    }
 }

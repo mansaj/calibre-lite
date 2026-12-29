@@ -27,7 +27,7 @@ while IFS= read -r -d '' file; do
       fi
       ;;
   esac
-done < <(find "$bundle_dir" -type f -print0)
+done < <(find "$bundle_dir" -type f -not -path "*/tools/*" -print0)
 
 if [ "$found" -eq 0 ]; then
   echo "no installers found under $bundle_dir" >&2

@@ -163,6 +163,99 @@ fn update_meta_rejects_empty_title() {
 }
 
 #[test]
+fn clearing_series_and_tag_removes_them() {
+    let tmp = TempDir::new().unwrap();
+    let src = copy_fixture("sample.epub", tmp.path());
+    let mut lib = Library::open(tmp.path().join(".lib")).unwrap();
+    lib.import_files(&[src]).unwrap();
+    let id = lib.list_books().unwrap()[0].id.clone();
+
+    lib.update_meta(
+        &id,
+        MetaPatch {
+            series: Some(Some("Saga".into())),
+            tag: Some(Some("keep".into())),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let cleared = lib
+        .update_meta(
+            &id,
+            MetaPatch {
+                series: Some(None),
+                tag: Some(None),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(cleared.meta.series, None);
+    assert_eq!(cleared.meta.tag, None);
+
+    // The cleared state also survives a rebuild.
+    let books = lib.rebuild_index().unwrap();
+    assert_eq!(books[0].meta.series, None);
+    assert_eq!(books[0].meta.tag, None);
+}
+
+#[test]
+fn zero_byte_file_is_rejected() {
+    let tmp = TempDir::new().unwrap();
+    let empty = tmp.path().join("empty.txt");
+    std::fs::write(&empty, b"").unwrap();
+    let mut lib = Library::open(tmp.path().join(".lib")).unwrap();
+    let err = lib.import_files(&[empty]).expect_err("empty file rejected");
+    assert!(matches!(err, CoreError::Metadata(_)));
+    assert!(lib.list_books().unwrap().is_empty());
+}
+
+#[test]
+fn rebuild_ignores_cover_files_and_recreates_a_missing_sidecar() {
+    let tmp = TempDir::new().unwrap();
+    let src = copy_fixture("sample.epub", tmp.path());
+    let mut lib = Library::open(tmp.path().join(".lib")).unwrap();
+    lib.import_files(&[src]).unwrap();
+    let id = lib.list_books().unwrap()[0].id.clone();
+    std::fs::remove_file(lib.book_dir(&id).join("metadata.json")).unwrap();
+
+    let books = lib.rebuild_index().unwrap();
+    assert_eq!(books.len(), 1);
+    let formats: Vec<_> = books[0].formats.iter().map(|f| f.ext.as_str()).collect();
+    assert_eq!(formats, vec!["epub"], "cover.png is not a format");
+    assert_eq!(books[0].meta.cover.as_deref(), Some("cover.png"));
+    assert!(
+        lib.book_dir(&id).join("metadata.json").is_file(),
+        "sidecar is recreated for the next rebuild"
+    );
+}
+
+#[test]
+fn sidecar_cover_path_cannot_escape_the_book_directory() {
+    let tmp = TempDir::new().unwrap();
+    let src = copy_fixture("plain.epub", tmp.path());
+    let mut lib = Library::open(tmp.path().join(".lib")).unwrap();
+    lib.import_files(&[src]).unwrap();
+    let id = lib.list_books().unwrap()[0].id.clone();
+    let outside = tmp.path().join("secret.png");
+    std::fs::write(&outside, b"secret").unwrap();
+
+    // Tamper with the sidecar to point at a file outside the library.
+    let sidecar_path = lib.book_dir(&id).join("metadata.json");
+    let text = std::fs::read_to_string(&sidecar_path).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    json["cover"] = serde_json::Value::String("../secret.png".to_string());
+    std::fs::write(&sidecar_path, serde_json::to_string(&json).unwrap()).unwrap();
+
+    let books = lib.rebuild_index().unwrap();
+    assert_eq!(books[0].meta.cover, None, "unsafe cover path is dropped");
+
+    let err = lib
+        .checked_file_path(&id, "../secret.png")
+        .expect_err("traversal refused");
+    assert!(matches!(err, CoreError::InvalidLibrary(_)));
+}
+
+#[test]
 fn update_only_tag_leaves_title_and_author_unchanged() {
     let tmp = TempDir::new().unwrap();
     let src = copy_fixture("sample.epub", tmp.path());

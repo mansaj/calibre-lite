@@ -13,9 +13,17 @@ pub trait HttpClient {
 /// Real HTTP client backed by `ureq`.
 pub struct UreqClient;
 
+/// Per-request timeout so a stalled bibliographic server cannot hang the UI.
+const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 impl HttpClient for UreqClient {
     fn get(&self, url: &str) -> std::result::Result<String, String> {
-        let mut response = ureq::get(url)
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(FETCH_TIMEOUT))
+            .build();
+        let agent = config.new_agent();
+        let mut response = agent
+            .get(url)
             .header("User-Agent", "calibre-lite/0.1")
             .call()
             .map_err(|e| e.to_string())?;
@@ -57,9 +65,13 @@ pub fn fetch_candidates(meta: &BookMeta, client: &dyn HttpClient) -> Result<Vec<
             if !found.is_empty() {
                 return Ok(found);
             }
-            Err(CoreError::Metadata(
-                "no metadata candidates found on Open Library or Google Books".to_string(),
-            ))
+            let ol_detail = match ol_error {
+                Some(e) => format!("Open Library failed ({e})"),
+                None => "Open Library returned no results".to_string(),
+            };
+            Err(CoreError::Metadata(format!(
+                "no metadata candidates found: {ol_detail}; Google Books returned no results"
+            )))
         }
         Err(gb_error) => Err(CoreError::Metadata(format!(
             "metadata fetch failed: Open Library: {}; Google Books: {gb_error}",

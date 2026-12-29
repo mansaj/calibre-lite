@@ -25,7 +25,12 @@
 </script>
 
 <article class="card" data-testid="book-card">
-  <button class="cover" onclick={() => onopen(book)} title="Open in your reader">
+  <button
+    class="cover"
+    ondblclick={() => onopen(book)}
+    title="Double-click to open in your reader"
+    aria-label={`Cover of ${book.meta.title}`}
+  >
     {#if coverUrl}
       <img src={coverUrl} alt={`Cover of ${book.meta.title}`} />
     {:else}

@@ -46,6 +46,31 @@ impl Library {
         self.root.join(id)
     }
 
+    /// Path of one file inside a book directory, refusing unsafe names and escapes.
+    pub fn checked_file_path(&self, id: &str, filename: &str) -> Result<PathBuf> {
+        if !util::is_safe_component(id) || !util::is_safe_component(filename) {
+            return Err(CoreError::InvalidLibrary("unsafe library path".to_string()));
+        }
+        let dir = self.root.join(id);
+        if !dir.is_dir() {
+            return Err(CoreError::not_found(&dir));
+        }
+        let canon_root = fs::canonicalize(&self.root)?;
+        let canon_dir = fs::canonicalize(&dir)?;
+        if !canon_dir.starts_with(&canon_root) {
+            return Err(CoreError::InvalidLibrary("unsafe library path".to_string()));
+        }
+        let path = dir.join(filename);
+        if !path.is_file() {
+            return Err(CoreError::not_found(&path));
+        }
+        let canon_path = fs::canonicalize(&path)?;
+        if !canon_path.starts_with(&canon_dir) {
+            return Err(CoreError::InvalidLibrary("unsafe library path".to_string()));
+        }
+        Ok(canon_path)
+    }
+
     /// All books, ordered by title then author.
     pub fn list_books(&self) -> Result<Vec<Book>> {
         self.index.list_books()
@@ -53,6 +78,9 @@ impl Library {
 
     /// One book by id from the index.
     pub fn get_book(&self, id: &str) -> Result<Option<Book>> {
+        if !util::is_safe_component(id) {
+            return Ok(None);
+        }
         self.index.get_book(id)
     }
 
@@ -69,6 +97,9 @@ impl Library {
         if !path.is_file() {
             return Err(CoreError::not_found(path));
         }
+        if fs::metadata(path)?.len() == 0 {
+            return Err(CoreError::metadata_at(path, "file is empty"));
+        }
         let ext = util::ext_of(path);
         let extracted = metadata::extract(path)?;
 
@@ -80,58 +111,71 @@ impl Library {
             .into_iter()
             .find(|b| util::book_key(&b.meta) == key);
 
-        let (id, mut meta, added_at, mut formats) = match existing {
-            Some(book) => (book.id, book.meta, book.added_at, book.formats),
+        let (id, mut meta, added_at, mut formats, newly_created) = match existing {
+            Some(book) => (book.id, book.meta, book.added_at, book.formats, false),
             None => {
                 let id = self.allocate_id(&extracted.meta);
-                (id, extracted.meta.clone(), now_rfc3339(), Vec::new())
+                (id, extracted.meta.clone(), now_rfc3339(), Vec::new(), true)
             }
         };
 
         let dir = self.root.join(&id);
-        fs::create_dir_all(&dir)?;
+        let result = (|| -> Result<Book> {
+            fs::create_dir_all(&dir)?;
 
-        let filename = util::sanitize_filename(&util::file_name_of(path));
-        let dest = dir.join(&filename);
-        let same_path = match (fs::canonicalize(path), fs::canonicalize(&dest)) {
-            (Ok(a), Ok(b)) => a == b,
-            _ => false,
-        };
-        if !same_path {
-            fs::copy(path, &dest)?;
-        }
+            let filename = util::sanitize_filename(&util::file_name_of(path));
+            let dest = dir.join(&filename);
+            let same_path = path == dest
+                || match (fs::canonicalize(path), fs::canonicalize(&dest)) {
+                    (Ok(a), Ok(b)) => a == b,
+                    _ => false,
+                };
+            if !same_path {
+                fs::copy(path, &dest)?;
+            }
 
-        // Replace any previous file of the same format.
-        if let Some(old) = formats.iter().find(|f| f.ext == ext) {
-            if old.filename != filename {
-                let _ = fs::remove_file(dir.join(&old.filename));
+            // Replace any previous file of the same format.
+            if let Some(old) = formats.iter().find(|f| f.ext == ext) {
+                if old.filename != filename {
+                    let _ = fs::remove_file(dir.join(&old.filename));
+                }
+            }
+            let bytes = fs::metadata(&dest)?.len();
+            formats.retain(|f| f.ext != ext);
+            formats.push(FormatFile {
+                ext: ext.clone(),
+                filename,
+                bytes,
+            });
+            formats.sort_by(|a, b| a.ext.cmp(&b.ext));
+
+            // Store the cover image in the book directory.
+            if let Some(CoverImage { ext: cext, data }) = extracted.cover {
+                let cover_name = format!("cover.{}", util::sanitize_filename(&cext));
+                fs::write(dir.join(&cover_name), &data)?;
+                meta.cover = Some(cover_name);
+            }
+
+            write_sidecar(&dir, &meta, &added_at)?;
+            let book = Book {
+                id: id.clone(),
+                meta,
+                formats,
+                added_at,
+            };
+            self.index.upsert_book(&book)?;
+            Ok(book)
+        })();
+
+        match result {
+            Ok(book) => Ok(book),
+            Err(e) => {
+                if newly_created {
+                    let _ = fs::remove_dir_all(&dir);
+                }
+                Err(e)
             }
         }
-        let bytes = fs::metadata(&dest)?.len();
-        formats.retain(|f| f.ext != ext);
-        formats.push(FormatFile {
-            ext: ext.clone(),
-            filename,
-            bytes,
-        });
-        formats.sort_by(|a, b| a.ext.cmp(&b.ext));
-
-        // Store the cover image in the book directory.
-        if let Some(CoverImage { ext: cext, data }) = extracted.cover {
-            let cover_name = format!("cover.{}", util::sanitize_filename(&cext));
-            fs::write(dir.join(&cover_name), &data)?;
-            meta.cover = Some(cover_name);
-        }
-
-        write_sidecar(&dir, &meta, &added_at)?;
-        let book = Book {
-            id: id.clone(),
-            meta,
-            formats,
-            added_at,
-        };
-        self.index.upsert_book(&book)?;
-        Ok(book)
     }
 
     fn allocate_id(&self, meta: &BookMeta) -> String {
@@ -152,6 +196,9 @@ impl Library {
 
     /// Apply a metadata edit to one book, updating its sidecar and index row.
     pub fn update_meta(&mut self, id: &str, patch: MetaPatch) -> Result<Book> {
+        if !util::is_safe_component(id) {
+            return Err(CoreError::InvalidLibrary("unsafe book id".to_string()));
+        }
         let mut book = self
             .index
             .get_book(id)?
@@ -195,7 +242,11 @@ impl Library {
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if !path.is_dir() || name == META_DIR || name.starts_with('.') {
+            if !path.is_dir()
+                || name == META_DIR
+                || name.starts_with('.')
+                || !util::is_safe_component(name)
+            {
                 continue;
             }
             if let Ok(Some(book)) = self.load_book_dir(&path, name) {
@@ -220,9 +271,17 @@ impl Library {
 
     fn load_book_dir(&self, dir: &Path, id: &str) -> Result<Option<Book>> {
         let sidecar_path = dir.join(SIDECAR_FILE);
-        let sidecar: Option<Sidecar> = match fs::read_to_string(&sidecar_path) {
-            Ok(text) => serde_json::from_str(&text).ok(),
-            Err(_) => None,
+        let sidecar_text = fs::read_to_string(&sidecar_path).ok();
+        let mut had_sidecar = false;
+        let sidecar: Option<Sidecar> = match sidecar_text.as_deref() {
+            Some(text) => match serde_json::from_str::<Sidecar>(text) {
+                Ok(sc) => {
+                    had_sidecar = true;
+                    Some(sc)
+                }
+                Err(_) => None,
+            },
+            None => None,
         };
 
         let mut formats = Vec::new();
@@ -236,18 +295,14 @@ impl Library {
             let Some(fname) = p.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
                 continue;
             };
-            if fname == SIDECAR_FILE {
+            if fname == SIDECAR_FILE || !util::is_safe_component(&fname) {
+                continue;
+            }
+            if util::is_cover_filename(&fname) {
                 continue;
             }
             let ext = util::ext_of(&p);
             if ext.is_empty() {
-                continue;
-            }
-            if sidecar
-                .as_ref()
-                .and_then(|s| s.meta.cover.as_deref())
-                .is_some_and(|c| c == fname)
-            {
                 continue;
             }
             if first_file.is_none() {
@@ -280,20 +335,23 @@ impl Library {
             (extracted.meta, added)
         };
 
-        // Drop a cover reference whose file no longer exists; adopt an unreferenced cover file.
+        // A cover reference must be a plain file name in this directory.
         if let Some(c) = meta.cover.clone() {
-            if !dir.join(&c).is_file() {
+            if !util::is_safe_component(&c) || !dir.join(&c).is_file() {
                 meta.cover = None;
             }
         }
         if meta.cover.is_none() {
-            for ext in ["jpg", "png", "gif", "webp"] {
+            for ext in ["jpg", "jpeg", "png", "gif", "webp"] {
                 let name = format!("cover.{ext}");
                 if dir.join(&name).is_file() {
                     meta.cover = Some(name);
                     break;
                 }
             }
+        }
+        if !had_sidecar {
+            write_sidecar(dir, &meta, &added_at)?;
         }
 
         Ok(Some(Book {

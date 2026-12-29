@@ -1,14 +1,17 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import * as api from "./lib/api";
-  import { filterBooks, preferredFormat, type Book, type Candidate, type KindleSettingsView, type MetaPatch } from "./lib/filter";
+  import { filterBooks, type Book, type Candidate, type KindleSettings, type KindleSettingsView, type MetaPatch } from "./lib/filter";
   import { pickDirectory, pickFiles } from "./lib/dialog";
+  import { onFileDrop } from "./lib/events";
   import BookCard from "./lib/components/BookCard.svelte";
   import SearchBar from "./lib/components/SearchBar.svelte";
   import EmptyState from "./lib/components/EmptyState.svelte";
   import EditDialog from "./lib/components/EditDialog.svelte";
   import FetchDialog from "./lib/components/FetchDialog.svelte";
   import KindleSettingsSheet from "./lib/components/KindleSettingsSheet.svelte";
+
+  const SENDABLE_FORMATS = ["epub", "pdf", "docx", "txt"];
 
   let books = $state<Book[]>([]);
   let libraryPath = $state<string | null>(null);
@@ -31,6 +34,13 @@
 
   onMount(() => {
     void load();
+    let unlisten: (() => void) | undefined;
+    void onFileDrop((paths) => {
+      void importPaths(paths);
+    }).then((u) => {
+      unlisten = u;
+    });
+    return () => unlisten?.();
   });
 
   async function load() {
@@ -64,6 +74,15 @@
     }
   }
 
+  async function refreshBooks() {
+    try {
+      books = await api.listBooks();
+      await loadCovers();
+    } catch {
+      // Keep the previous list when the refresh itself fails.
+    }
+  }
+
   async function chooseLibrary() {
     error = null;
     try {
@@ -79,18 +98,47 @@
     }
   }
 
+  async function importPaths(paths: string[]) {
+    error = null;
+    notice = null;
+    if (paths.length === 0) {
+      return;
+    }
+    try {
+      books = await api.importFiles(paths);
+      await loadCovers();
+      notice = `Imported ${paths.length} file${paths.length === 1 ? "" : "s"}.`;
+    } catch (e) {
+      // A failed file can still leave earlier files imported; refresh then report.
+      await refreshBooks();
+      error = String(e);
+    }
+  }
+
   async function importBooks() {
     error = null;
     notice = null;
     try {
       const paths = await pickFiles();
-      if (paths.length === 0) {
+      await importPaths(paths);
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
+  async function importFolder() {
+    error = null;
+    notice = null;
+    try {
+      const dir = await pickDirectory();
+      if (!dir) {
         return;
       }
-      books = await api.importFiles(paths);
+      books = await api.importFolder(dir);
       await loadCovers();
-      notice = `Imported ${paths.length} file${paths.length === 1 ? "" : "s"}.`;
+      notice = "Imported books from the folder.";
     } catch (e) {
+      await refreshBooks();
       error = String(e);
     }
   }
@@ -146,6 +194,10 @@
   async function beginSend(book: Book, ext: string) {
     error = null;
     notice = null;
+    if (!SENDABLE_FORMATS.includes(ext)) {
+      error = `Kindle accepts EPUB, PDF, DOCX and TXT files; .${ext} is not supported`;
+      return;
+    }
     try {
       const view = await api.getKindleSettings();
       settingsView = view;
@@ -180,7 +232,7 @@
     }
   }
 
-  async function saveKindleSettings(settings: KindleSettingsView["settings"], password: string | null) {
+  async function saveKindleSettings(settings: KindleSettings, password: string | null) {
     await api.saveKindleSettings(settings, password);
     settingsView = await api.getKindleSettings();
     if (pendingSend) {
@@ -189,8 +241,8 @@
     }
   }
 
-  async function testConnection() {
-    await api.testSmtp();
+  async function testConnection(settings: KindleSettings, password: string | null) {
+    await api.testSmtp(settings, password);
   }
 
   function closeSettings() {
@@ -205,6 +257,7 @@
     {#if libraryPath}
       <SearchBar bind:query />
       <button onclick={importBooks}>Import books</button>
+      <button onclick={importFolder}>Import folder</button>
     {/if}
   </header>
 
@@ -224,7 +277,7 @@
       <button class="primary" onclick={chooseLibrary}>Choose library folder</button>
     </section>
   {:else if books.length === 0}
-    <EmptyState onImport={importBooks} />
+    <EmptyState onImport={importBooks} onImportFolder={importFolder} />
   {:else if visibleBooks.length === 0}
     <p class="no-results">No books match “{query}”.</p>
   {:else}

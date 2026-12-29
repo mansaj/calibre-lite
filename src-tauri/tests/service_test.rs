@@ -306,3 +306,78 @@ fn send_to_kindle_unknown_format_for_book_is_an_error() {
     assert!(matches!(err, CoreError::UnsupportedFormat(_)));
     assert!(h.sent.lock().unwrap().is_empty());
 }
+
+#[test]
+fn set_library_rebuilds_an_empty_index_from_existing_books() {
+    let h = harness();
+    let books = with_library_and_books(&h);
+    let library = h.tmp.path().join("library");
+    assert!(!books.is_empty());
+    // Simulate losing the index and reopening the library folder.
+    std::fs::remove_file(library.join(".calibre-lite/index.sqlite")).unwrap();
+    let service = Service::with_parts(
+        SettingsStore::in_memory().unwrap(),
+        Box::new(MemorySecrets::default()),
+        Box::new(MockHttp),
+        Box::new(RecordingFactory {
+            sent: Arc::new(Mutex::new(Vec::new())),
+            test_calls: Arc::new(Mutex::new(0)),
+            fail_test: false,
+        }),
+        None,
+    );
+    let rebuilt = service.set_library(library.to_str().unwrap()).unwrap();
+    assert_eq!(rebuilt.len(), 1);
+    assert_eq!(rebuilt[0].meta.title, "The Sample Book");
+    assert_eq!(rebuilt[0].formats.len(), 2);
+}
+
+#[test]
+fn import_folder_scans_nested_folders_and_skips_non_books() {
+    let h = harness();
+    h.service
+        .set_library(h.tmp.path().join("library").to_str().unwrap())
+        .unwrap();
+    let src = h.tmp.path().join("incoming");
+    std::fs::create_dir_all(src.join("shelf/a")).unwrap();
+    std::fs::copy(fixture("sample.epub"), src.join("shelf/a/sample.epub")).unwrap();
+    std::fs::copy(fixture("sample.pdf"), src.join("shelf/notes.pdf")).unwrap();
+    std::fs::write(src.join("shelf/ignore.jpg"), b"not a book").unwrap();
+    std::fs::write(src.join("shelf/ignore.xyz"), b"not a book").unwrap();
+
+    let books = h.service.import_folder(src.to_str().unwrap()).unwrap();
+    assert_eq!(books.len(), 2, "two books imported from the folder");
+}
+
+#[test]
+fn open_book_on_deleted_file_is_a_readable_error() {
+    let h = harness();
+    let books = with_library_and_books(&h);
+    let id = &books[0].id;
+    let lib_dir = h.tmp.path().join("library").join(id);
+    std::fs::remove_file(lib_dir.join("sample.epub")).unwrap();
+    std::fs::remove_file(lib_dir.join("same.pdf")).unwrap();
+    let err = h.service.open_book(id).expect_err("deleted file");
+    assert!(matches!(err, CoreError::NotFound(_)));
+}
+
+#[test]
+fn test_smtp_with_uses_draft_password_before_saving() {
+    let h = harness();
+    let mut draft = good_settings();
+    draft.smtp_host = "smtp.draft.example".into();
+    h.service
+        .test_smtp_with(draft, Some("draft-pw".into()))
+        .unwrap();
+    assert_eq!(*h.test_calls.lock().unwrap(), 1);
+}
+
+#[test]
+fn rebuild_index_is_exposed_on_the_service() {
+    let h = harness();
+    let books = with_library_and_books(&h);
+    assert_eq!(books.len(), 1);
+    let rebuilt = h.service.rebuild_index().unwrap();
+    assert_eq!(rebuilt.len(), 1);
+    assert_eq!(rebuilt[0].formats.len(), 2);
+}
