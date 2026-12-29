@@ -21,3 +21,6 @@ base64 = "0.22"
 serde.workspace = true
 serde_json.workspace = true
 calibre-lite-core = { path = "../crates/core" }
+
+[dev-dependencies]
+tempfile = "3"
