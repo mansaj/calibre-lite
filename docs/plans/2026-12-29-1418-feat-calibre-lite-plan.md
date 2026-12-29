@@ -103,10 +103,10 @@ Product Contract preservation: clarified R6 (user confirmed multi-format per ent
 
 ### Key Technical Decisions
 
-- KTD1. Rust (stable) + Tauri v2 shell, Svelte 5 front end. Rust has the packaging story this product needs (Tauri bundles macOS/Windows/Linux installers using the OS webview, with a Rust core crate that unit-tests without a GUI), plus mature crates for every requirement: `rusqlite` (bundled SQLite), `zip`/`quick-xml` (EPUB/DOCX), `lopdf` (PDF info), `lettre` (SMTP), `keyring` (OS keychain), `notify` (watch, optional). Blood is pre-alpha with no GUI/webview framework, unaudited TLS, and no SMTP/keychain crate ecosystem — wrong fit for a shipping three-OS consumer app today. Chosen over Blood; the choice is a recommendation until confirmed. Governs R10, R11.
+- KTD1. Rust (stable) + Tauri v2 shell, Svelte 5 front end. Rust has the packaging story this product needs (Tauri bundles macOS/Windows/Linux installers using the OS webview, with a Rust core crate that unit-tests without a GUI), plus mature crates for every requirement: `rusqlite` (bundled SQLite), `zip`/`quick-xml` (EPUB/DOCX), `lopdf` (PDF info), `lettre` (SMTP), `keyring` (OS keychain), `notify` (watch, optional). Blood is pre-alpha with no GUI/webview framework, unaudited TLS, and no SMTP/keychain crate ecosystem — wrong fit for a shipping three-OS consumer app today. Confirmed with the user: Rust for v1, Blood held off. Governs R10, R11.
 - KTD2. Library layout: each book is a directory `<library>/<book-slug>/` holding its format files plus an app-owned `metadata.json` sidecar (title, author, series, tag, cover file name). The SQLite index at `<library>/.calibre-lite/index.sqlite` is a cache rebuilt from those sidecars and files, so edits survive a rebuild and no user data exists only in the index. Governs R5, R6.
 - KTD3. Multi-format attach rule: on import, if the extracted title and author match an existing book (case-folded, punctuation-stripped), add the file to that book directory as another format; otherwise create a new book. Users can merge later only by editing book fields to match and re-importing — no merge UI in v1. Governs R1, R6.
-- KTD4. Metadata sources: EPUB from the OPF package (`dc:title`, `dc:creator`, manifest cover); PDF from the Info dictionary plus a first-page render via `pdfium-render` for the cover; DOCX from `docProps/core.xml`; TXT derives title from the filename. When a cover cannot be produced, show a generated placeholder. "Fetch metadata" queries Open Library's search API first and Google Books as fallback, returning up to three candidates; nothing is applied without acceptance. Governs R1, R2.
+- KTD4. Metadata sources: EPUB from the OPF package (`dc:title`, `dc:creator`, manifest cover); PDF from the Info dictionary (title/author only — no cover render in v1; pdfium is deferred to protect the 25 MB budget); DOCX from `docProps/core.xml`; TXT derives title from the filename. When a cover cannot be produced, show a generated placeholder. "Fetch metadata" queries Open Library's search API first and Google Books as fallback, returning up to three candidates; nothing is applied without acceptance. Governs R1, R2.
 - KTD5. Kindle send: `lettre` over SMTP with rustls. Before any network connection, check the extension against the allowlist (epub, pdf, docx, txt) and the file size against a configured mail-attachment limit; refuse with a readable reason. SMTP password goes to the OS keychain via `keyring`; address, host, port and username go in the app-config SQLite database. Every error is mapped to a user-readable message and never includes credentials. Governs R7, R8, R9.
 - KTD6. Storage boundaries: library data (books, sidecars, index, covers) lives in the library folder; app settings (library path, Kindle address, SMTP host/port/user) live in the OS app-config directory; secrets live in the OS keychain. Deleting the app config re-triggers first-run setup without touching the library. Governs R8, R11.
 - KTD7. Front end: Svelte 5 + Vite, no component library; all filesystem, metadata and mail behavior lives in `crates/core` and is reached only through Tauri commands. Keep one small set of Tauri plugins: dialog, opener, store.
@@ -145,7 +145,7 @@ docs/plans/             this plan
 
 - The Kindle email attachment limit is 50 MB and Gmail rejects attachments over 25 MB; the configured limit defaults to 25 MB and is a setting, not a constant baked into logic.
 - Open Library search and Google Books volumes are usable without API keys for low-volume personal use.
-- `pdfium-render` needs a pdfium binary shipped per platform; if that pushes an installer past 25 MB, the fallback is a placeholder PDF cover (recorded as a risk in U3).
+- PDF covers are placeholders in v1 (no pdfium binary); revisit if the installer budget allows it.
 
 ## Implementation Units
 
@@ -186,10 +186,11 @@ docs/plans/             this plan
 - **Approach:** Per KTD4. EPUB via `zip` + `quick-xml` OPF parse; PDF via `lopdf` Info dict and optional `pdfium-render` page-1 render; DOCX via `zip` + `docProps/core.xml`; TXT from filename. Missing fields fall back to filename-derived title and "Unknown author"; missing cover returns `None` so the UI uses a placeholder.
 - **Test Scenarios:**
   - Fixture EPUB returns its title, author and cover bytes.
-  - Fixture PDF returns title/author and either cover bytes or `None` when pdfium is unavailable.
+  - Fixture PDF returns title/author from the Info dictionary and `None` for the cover.
   - Fixture DOCX returns title; fixture TXT derives a title from its filename.
   - A random-bytes `.epub` returns a typed error, not a panic.
   - A DRM-encrypted EPUB (no readable OPF entries) still imports as filename title with `None` cover.
+  - An image cover extracted from an EPUB is written into the book directory and named by `metadata.json`.
 - **Verification:** `cargo test -p calibre-lite-core metadata`.
 - **Dependencies:** U1.
 
