@@ -51,10 +51,10 @@ jobs:
             bundles: app,dmg
             artifact: macos
     runs-on: ${{ matrix.platform }}
-    # The macOS job is configured but currently cannot be scheduled on this account
-    # (GitHub cancels it at 0s with no runner). Keep it visible without blocking the run;
-    # remove this line once macOS runner minutes are available.
-    continue-on-error: ${{ matrix.platform == 'macos-14' }}
+    # The macOS job is configured but cannot be scheduled on this account right now
+    # (GitHub cancels it at 0 s with no runner, which marks the whole run cancelled).
+    # Skip it unless the repository variable RUN_MACOS is set to true.
+    if: ${{ matrix.platform != 'macos-14' || vars.RUN_MACOS == 'true' }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Linux dependencies
