@@ -41,6 +41,13 @@ impl Mailer for RecordingMailer {
             None => Ok(()),
         }
     }
+
+    fn test_connection(&self) -> Result<(), CoreError> {
+        match &self.fail_with {
+            Some(msg) => Err(CoreError::Smtp(msg.clone())),
+            None => Ok(()),
+        }
+    }
 }
 
 fn good_settings() -> KindleSettings {

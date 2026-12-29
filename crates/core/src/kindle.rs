@@ -79,6 +79,8 @@ pub struct Outgoing {
 /// Mail transport abstraction so tests never touch the network.
 pub trait Mailer {
     fn send(&self, mail: &Outgoing) -> Result<()>;
+    /// Verify the server is reachable and the credentials authenticate.
+    fn test_connection(&self) -> Result<()>;
 }
 
 /// Sends through the user's SMTP relay with implicit TLS (port 465) or STARTTLS.
@@ -119,6 +121,20 @@ impl Mailer for SmtpMailer {
             )
             .map_err(|e| CoreError::Smtp(e.to_string()))?;
 
+        let transport = self.build_transport()?;
+        transport.send(&email).map_err(|e| map_smtp_error(&e))?;
+        Ok(())
+    }
+
+    fn test_connection(&self) -> Result<()> {
+        let transport = self.build_transport()?;
+        transport.test_connection().map_err(|e| map_smtp_error(&e))?;
+        Ok(())
+    }
+}
+
+impl SmtpMailer {
+    fn build_transport(&self) -> Result<SmtpTransport> {
         let builder = if self.settings.smtp_port == 465 {
             SmtpTransport::relay(&self.settings.smtp_host)
         } else {
@@ -130,15 +146,13 @@ impl Mailer for SmtpMailer {
                 self.settings.smtp_host
             ))
         })?;
-        let builder = builder
+        Ok(builder
             .port(self.settings.smtp_port)
             .credentials(Credentials::new(
                 self.settings.smtp_user.clone(),
                 self.password.clone(),
-            ));
-        let transport = builder.build();
-        transport.send(&email).map_err(|e| map_smtp_error(&e))?;
-        Ok(())
+            ))
+            .build())
     }
 }
 
