@@ -1,0 +1,147 @@
+//! Candidate metadata from Open Library with a Google Books fallback.
+
+use crate::error::{CoreError, Result};
+use crate::types::{BookMeta, Candidate};
+use crate::util::percent_encode;
+use serde_json::Value;
+
+/// Small HTTP abstraction so tests inject recorded responses.
+pub trait HttpClient {
+    fn get(&self, url: &str) -> std::result::Result<String, String>;
+}
+
+/// Real HTTP client backed by `ureq`.
+pub struct UreqClient;
+
+impl HttpClient for UreqClient {
+    fn get(&self, url: &str) -> std::result::Result<String, String> {
+        let mut response = ureq::get(url)
+            .header("User-Agent", "calibre-lite/0.1")
+            .call()
+            .map_err(|e| e.to_string())?;
+        response
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Build the Open Library search URL for a book.
+pub fn open_library_url(meta: &BookMeta) -> String {
+    let q = percent_encode(format!("{} {}", meta.title, meta.author).trim());
+    format!("https://openlibrary.org/search.json?q={q}&limit=3")
+}
+
+/// Build the Google Books search URL for a book.
+pub fn google_books_url(meta: &BookMeta) -> String {
+    let q = percent_encode(format!("{} {}", meta.title, meta.author).trim());
+    format!("https://www.googleapis.com/books/v1/volumes?q={q}&maxResults=3")
+}
+
+/// Return up to three candidates: Open Library first, Google Books when it fails or is empty.
+pub fn fetch_candidates(meta: &BookMeta, client: &dyn HttpClient) -> Result<Vec<Candidate>> {
+    let mut ol_error: Option<String> = None;
+    match client.get(&open_library_url(meta)) {
+        Ok(body) => {
+            let found = parse_open_library(&body);
+            if !found.is_empty() {
+                return Ok(found);
+            }
+        }
+        Err(e) => ol_error = Some(e),
+    }
+
+    match client.get(&google_books_url(meta)) {
+        Ok(body) => {
+            let found = parse_google_books(&body);
+            if !found.is_empty() {
+                return Ok(found);
+            }
+            Err(CoreError::Metadata(
+                "no metadata candidates found on Open Library or Google Books".to_string(),
+            ))
+        }
+        Err(gb_error) => Err(CoreError::Metadata(format!(
+            "metadata fetch failed: Open Library: {}; Google Books: {gb_error}",
+            ol_error.unwrap_or_else(|| "no results".to_string())
+        ))),
+    }
+}
+
+/// Parse Open Library `/search.json` into candidates.
+pub fn parse_open_library(body: &str) -> Vec<Candidate> {
+    let Ok(json) = serde_json::from_str::<Value>(body) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(docs) = json.get("docs").and_then(Value::as_array) {
+        for doc in docs.iter().take(3) {
+            let title = doc
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if title.is_empty() {
+                continue;
+            }
+            let author = doc
+                .get("author_name")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(Value::as_str)
+                .unwrap_or("Unknown author");
+            let year = doc
+                .get("first_publish_year")
+                .and_then(Value::as_i64)
+                .map(|y| y as i32);
+            out.push(Candidate {
+                title: title.to_string(),
+                author: author.to_string(),
+                year,
+                source: "openlibrary".to_string(),
+            });
+        }
+    }
+    out
+}
+
+/// Parse Google Books `/volumes` JSON into candidates.
+pub fn parse_google_books(body: &str) -> Vec<Candidate> {
+    let Ok(json) = serde_json::from_str::<Value>(body) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(items) = json.get("items").and_then(Value::as_array) {
+        for item in items.iter().take(3) {
+            let Some(info) = item.get("volumeInfo") else {
+                continue;
+            };
+            let title = info
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if title.is_empty() {
+                continue;
+            }
+            let author = info
+                .get("authors")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(Value::as_str)
+                .unwrap_or("Unknown author");
+            let year = info
+                .get("publishedDate")
+                .and_then(Value::as_str)
+                .and_then(|d| d.get(0..4))
+                .and_then(|y| y.parse::<i32>().ok());
+            out.push(Candidate {
+                title: title.to_string(),
+                author: author.to_string(),
+                year,
+                source: "googlebooks".to_string(),
+            });
+        }
+    }
+    out
+}

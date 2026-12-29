@@ -1,0 +1,21 @@
+//! Core domain logic for Calibre Lite: library, metadata, Kindle delivery.
+//!
+//! This crate has no GUI dependency so every rule is testable headlessly.
+
+pub mod error;
+pub mod index;
+pub mod kindle;
+pub mod library;
+pub mod metadata;
+pub mod metadata_fetch;
+pub mod settings;
+pub mod time;
+pub mod types;
+pub mod util;
+
+pub use error::{CoreError, Result};
+pub use library::Library;
+pub use types::{
+    AppSettings, Book, BookId, BookMeta, Candidate, CoverImage, Extracted, FormatFile,
+    KindleSettings, MetaPatch, Sidecar,
+};
