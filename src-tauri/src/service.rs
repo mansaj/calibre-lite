@@ -197,6 +197,29 @@ impl Service {
         })
     }
 
+    /// Remove books; their folders move into the library's hidden trash.
+    pub fn delete_books(&self, ids: &[String]) -> Result<Vec<Book>, CoreError> {
+        self.with_library(|lib| {
+            for id in ids {
+                if lib.get_book(id)?.is_none() {
+                    return Err(CoreError::InvalidLibrary(format!("no such book: {id}")));
+                }
+            }
+            for id in ids {
+                lib.delete_book(id)?;
+            }
+            lib.list_books()
+        })
+    }
+
+    /// Apply one metadata patch to many books and return the refreshed list.
+    pub fn update_books(&self, ids: &[String], patch: MetaPatch) -> Result<Vec<Book>, CoreError> {
+        self.with_library(|lib| {
+            lib.update_many(ids, patch)?;
+            lib.list_books()
+        })
+    }
+
     /// Apply a metadata edit.
     pub fn update_book(&self, id: &str, patch: MetaPatch) -> Result<Book, CoreError> {
         self.with_library(|lib| lib.update_meta(id, patch))

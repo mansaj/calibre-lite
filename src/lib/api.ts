@@ -20,6 +20,10 @@ export const rebuildIndex = () => invoke<Book[]>("rebuild_index");
 export const openBook = (id: string) => invoke<string>("open_book", { id });
 export const updateBook = (id: string, patch: MetaPatch) =>
   invoke<Book>("update_book", { id, patch });
+export const deleteBooks = (ids: string[]) =>
+  invoke<Book[]>("delete_books", { ids });
+export const updateBooks = (ids: string[], patch: MetaPatch) =>
+  invoke<Book[]>("update_books", { ids, patch });
 export const fetchMetadata = (id: string) =>
   invoke<Candidate[]>("fetch_metadata", { id });
 export const coverDataUrl = (id: string) =>

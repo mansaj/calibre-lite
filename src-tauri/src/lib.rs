@@ -69,6 +69,26 @@ fn open_book(app: tauri::AppHandle, state: Svc<'_>, id: String) -> Result<String
     Ok(path)
 }
 
+/// Remove books: their folders move into the library's hidden trash.
+#[tauri::command]
+async fn delete_books(state: Svc<'_>, ids: Vec<String>) -> Result<Vec<Book>, String> {
+    let svc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || svc.delete_books(&ids))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err)
+}
+
+/// Apply one metadata patch to many books.
+#[tauri::command]
+async fn update_books(state: Svc<'_>, ids: Vec<String>, patch: MetaPatch) -> Result<Vec<Book>, String> {
+    let svc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || svc.update_books(&ids, patch))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err)
+}
+
 /// Apply a metadata edit to a book.
 #[tauri::command]
 fn update_book(state: Svc<'_>, id: String, patch: MetaPatch) -> Result<Book, String> {
@@ -169,6 +189,8 @@ pub fn run() {
             rebuild_index,
             open_book,
             update_book,
+            delete_books,
+            update_books,
             fetch_metadata,
             cover_data_url,
             get_kindle_settings,

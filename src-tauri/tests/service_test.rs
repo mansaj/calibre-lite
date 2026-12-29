@@ -381,3 +381,64 @@ fn rebuild_index_is_exposed_on_the_service() {
     assert_eq!(rebuilt.len(), 1);
     assert_eq!(rebuilt[0].formats.len(), 2);
 }
+
+#[test]
+fn update_books_patches_many_and_returns_the_full_list() {
+    let h = harness();
+    let library = h.tmp.path().join("library");
+    h.service.set_library(library.to_str().unwrap()).unwrap();
+    let books = h
+        .service
+        .import_files(&[fixture("sample.epub"), fixture("sample.docx")])
+        .unwrap();
+    let ids: Vec<String> = books.iter().map(|b| b.id.clone()).collect();
+
+    let updated = h
+        .service
+        .update_books(
+            &ids,
+            MetaPatch {
+                tag: Some(Some("sci-fi".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(updated.len(), 2);
+    for b in &updated {
+        assert_eq!(b.meta.tag.as_deref(), Some("sci-fi"));
+    }
+}
+
+#[test]
+fn delete_books_removes_the_id_and_errors_on_unknown() {
+    let h = harness();
+    let books = with_library_and_books(&h);
+    let id = books[0].id.clone();
+    let remaining = h.service.delete_books(&[id.clone()]).unwrap();
+    assert!(remaining.is_empty());
+    let err = h.service.delete_books(&[id]).expect_err("already gone");
+    assert!(matches!(err, CoreError::InvalidLibrary(_)));
+}
+
+#[test]
+fn delete_books_validates_all_ids_before_deleting_any() {
+    let h = harness();
+    let books = with_library_and_books(&h);
+    let id = books[0].id.clone();
+    let err = h
+        .service
+        .delete_books(&[id.clone(), "missing-id".into()])
+        .expect_err("unknown id");
+    assert!(matches!(err, CoreError::InvalidLibrary(_)));
+    assert_eq!(h.service.list_books().unwrap().len(), 1, "nothing was deleted");
+}
+
+#[test]
+fn deleting_every_book_leaves_an_empty_list() {
+    let h = harness();
+    let books = with_library_and_books(&h);
+    let ids: Vec<String> = books.iter().map(|b| b.id.clone()).collect();
+    let remaining = h.service.delete_books(&ids).unwrap();
+    assert!(remaining.is_empty());
+    assert!(h.service.list_books().unwrap().is_empty());
+}
