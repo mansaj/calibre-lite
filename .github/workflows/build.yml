@@ -47,14 +47,13 @@ jobs:
           - platform: windows-latest
             bundles: msi,nsis
             artifact: windows
-          - platform: macos-14
-            bundles: app,dmg
-            artifact: macos
+          # macOS runner is unavailable on this GitHub account right now (GitHub cancels the job
+          # at 0 s). Uncomment when macOS runner minutes are enabled; the build is already
+          # configured for it.
+          # - platform: macos-14
+          #   bundles: app,dmg
+          #   artifact: macos
     runs-on: ${{ matrix.platform }}
-    # The macOS job is configured but cannot be scheduled on this account right now
-    # (GitHub cancels it at 0 s with no runner, which marks the whole run cancelled).
-    # Skip it unless the repository variable RUN_MACOS is set to true.
-    if: ${{ matrix.platform != 'macos-14' || vars.RUN_MACOS == 'true' }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Linux dependencies

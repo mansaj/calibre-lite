@@ -62,8 +62,8 @@ LIMIT_MB=25 bash scripts/check-size.sh
 (`.github/workflows/build.yml`) runs the checks, then builds `.deb`/`.rpm`,
 `.msi`/NSIS `.exe`, and `.app`/`.dmg` bundles on the three operating systems and uploads
 them as artifacts. On the current GitHub account no macOS runner is available (GitHub cancels
-the job at 0 s), so the macOS matrix entry is skipped unless the repository variable
-`RUN_MACOS=true` is set; its configuration is ready for when runner minutes are enabled.
+the job at 0 s), so the macOS matrix entry is commented out in the workflow; it is ready to
+re-enable when runner minutes are available.
 
 Builds are unsigned: on macOS, right-click the app and choose **Open** the first time.
 Apple notarization and Windows code signing are follow-up work.
