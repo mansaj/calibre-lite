@@ -229,6 +229,58 @@ impl Library {
         Ok(book)
     }
 
+    /// Move a book's folder into the library's hidden trash and drop its index row.
+    ///
+    /// The files are recoverable by hand under `.calibre-lite/trash/`; the app never
+    /// deletes a book permanently.
+    pub fn delete_book(&mut self, id: &str) -> Result<()> {
+        if !util::is_safe_component(id) {
+            return Err(CoreError::InvalidLibrary("unsafe book id".to_string()));
+        }
+        let book = self
+            .index
+            .get_book(id)?
+            .ok_or_else(|| CoreError::InvalidLibrary(format!("no such book: {id}")))?;
+        let dir = self.root.join(&book.id);
+        if dir.is_dir() {
+            let trash = self.root.join(META_DIR).join("trash");
+            fs::create_dir_all(&trash)?;
+            let stamp = std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let mut target = trash.join(format!("{}-{stamp}", book.id));
+            let mut n = 2;
+            while target.exists() {
+                target = trash.join(format!("{}-{stamp}-{n}", book.id));
+                n += 1;
+            }
+            fs::rename(&dir, &target)?;
+        }
+        self.index.delete_book(id)?;
+        Ok(())
+    }
+
+    /// Apply one metadata patch to many books, validating every id before changing any.
+    pub fn update_many(&mut self, ids: &[String], patch: MetaPatch) -> Result<Vec<Book>> {
+        if ids.is_empty() {
+            return Err(CoreError::InvalidLibrary("no books selected".to_string()));
+        }
+        for id in ids {
+            if !util::is_safe_component(id) {
+                return Err(CoreError::InvalidLibrary("unsafe book id".to_string()));
+            }
+            if self.index.get_book(id)?.is_none() {
+                return Err(CoreError::InvalidLibrary(format!("no such book: {id}")));
+            }
+        }
+        let mut updated = Vec::new();
+        for id in ids {
+            updated.push(self.update_meta(id, patch.clone())?);
+        }
+        Ok(updated)
+    }
+
     /// Rebuild the SQLite index from the library folders and sidecars.
     pub fn rebuild_index(&mut self) -> Result<Vec<Book>> {
         self.index.clear()?;

@@ -275,3 +275,166 @@ fn update_only_tag_leaves_title_and_author_unchanged() {
     assert_eq!(updated.meta.author, "Ada Author");
     assert_eq!(updated.meta.tag.as_deref(), Some("to read"));
 }
+
+#[test]
+fn delete_moves_the_book_folder_to_the_hidden_trash() {
+    let tmp = TempDir::new().unwrap();
+    let epub = copy_fixture("sample.epub", tmp.path());
+    let docx = copy_fixture("sample.docx", tmp.path());
+    let mut lib = Library::open(tmp.path().join(".lib")).unwrap();
+    lib.import_files(&[epub, docx]).unwrap();
+    let books = lib.list_books().unwrap();
+    assert_eq!(books.len(), 2);
+    let target = books
+        .iter()
+        .find(|b| b.meta.title == "The Sample Book")
+        .unwrap()
+        .id
+        .clone();
+
+    lib.delete_book(&target).unwrap();
+
+    let after = lib.list_books().unwrap();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].meta.title, "The Sample Doc");
+    assert!(!lib.book_dir(&target).exists());
+    let trash = lib.root().join(".calibre-lite/trash");
+    let entries: Vec<_> = std::fs::read_dir(&trash)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .collect();
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0]
+        .file_name()
+        .to_string_lossy()
+        .starts_with(&target));
+    assert!(entries[0].path().join("sample.epub").is_file());
+
+    // A rebuild never resurrects a trashed book.
+    let rebuilt = lib.rebuild_index().unwrap();
+    assert_eq!(rebuilt.len(), 1);
+    assert_eq!(rebuilt[0].meta.title, "The Sample Doc");
+}
+
+#[test]
+fn delete_unknown_or_unsafe_ids_errors_and_changes_nothing() {
+    let tmp = TempDir::new().unwrap();
+    let epub = copy_fixture("sample.epub", tmp.path());
+    let mut lib = Library::open(tmp.path().join(".lib")).unwrap();
+    lib.import_files(&[epub]).unwrap();
+    let id = lib.list_books().unwrap()[0].id.clone();
+
+    let err = lib.delete_book("missing-id").expect_err("unknown id");
+    assert!(matches!(err, CoreError::InvalidLibrary(_)));
+    let err = lib.delete_book("../escape").expect_err("unsafe id");
+    assert!(matches!(err, CoreError::InvalidLibrary(_)));
+    assert_eq!(lib.list_books().unwrap().len(), 1);
+
+    lib.delete_book(&id).unwrap();
+    let err = lib.delete_book(&id).expect_err("already deleted");
+    assert!(matches!(err, CoreError::InvalidLibrary(_)));
+}
+
+#[test]
+fn bulk_update_sets_tag_and_clears_series_without_touching_other_books() {
+    let tmp = TempDir::new().unwrap();
+    let srcs = [
+        copy_fixture("sample.epub", tmp.path()),
+        copy_fixture("other.pdf", tmp.path()),
+        copy_fixture("sample.docx", tmp.path()),
+        copy_fixture("sample.txt", tmp.path()),
+    ];
+    let mut lib = Library::open(tmp.path().join(".lib")).unwrap();
+    lib.import_files(&srcs).unwrap();
+    let all = lib.list_books().unwrap();
+    assert_eq!(all.len(), 4);
+
+    let selected: Vec<String> = all
+        .iter()
+        .filter(|b| b.meta.title != "sample")
+        .map(|b| b.id.clone())
+        .collect();
+    let untouched = all
+        .iter()
+        .find(|b| b.meta.title == "sample")
+        .unwrap()
+        .id
+        .clone();
+
+    // Give one selected book a series first so the clear has something to remove.
+    lib.update_meta(
+        &selected[0],
+        MetaPatch {
+            series: Some(Some("Old Saga".into())),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let updated = lib
+        .update_many(
+            &selected,
+            MetaPatch {
+                series: Some(None),
+                tag: Some(Some("sci-fi".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(updated.len(), 3);
+    for book in &updated {
+        assert_eq!(book.meta.tag.as_deref(), Some("sci-fi"));
+        assert_eq!(book.meta.series, None);
+    }
+
+    // The fourth book is untouched.
+    let other = lib
+        .list_books()
+        .unwrap()
+        .into_iter()
+        .find(|b| b.id == untouched)
+        .unwrap();
+    assert_eq!(other.meta.tag, None);
+    assert_eq!(other.meta.series, None);
+
+    // Persisted in sidecars: reopening the library shows the change.
+    let reopened = Library::open(tmp.path().join(".lib")).unwrap();
+    let books = reopened.list_books().unwrap();
+    for id in &selected {
+        let b = books.iter().find(|b| &b.id == id).unwrap();
+        assert_eq!(b.meta.tag.as_deref(), Some("sci-fi"));
+        assert_eq!(b.meta.series, None);
+    }
+}
+
+#[test]
+fn bulk_update_rejects_empty_and_unknown_selections_atomically() {
+    let tmp = TempDir::new().unwrap();
+    let epub = copy_fixture("sample.epub", tmp.path());
+    let docx = copy_fixture("sample.docx", tmp.path());
+    let mut lib = Library::open(tmp.path().join(".lib")).unwrap();
+    lib.import_files(&[epub, docx]).unwrap();
+    let good = lib
+        .list_books()
+        .unwrap()
+        .into_iter()
+        .find(|b| b.meta.title == "The Sample Book")
+        .unwrap()
+        .id;
+
+    let err = lib
+        .update_many(&[], MetaPatch { tag: Some(Some("x".into())), ..Default::default() })
+        .expect_err("empty selection");
+    assert!(matches!(err, CoreError::InvalidLibrary(_)));
+
+    let err = lib
+        .update_many(
+            &[good.clone(), "missing-id".to_string()],
+            MetaPatch { tag: Some(Some("x".into())), ..Default::default() },
+        )
+        .expect_err("unknown id");
+    assert!(matches!(err, CoreError::InvalidLibrary(_)));
+    // The valid book was not modified either (validated before any write).
+    let book = lib.get_book(&good).unwrap().unwrap();
+    assert_eq!(book.meta.tag, None);
+}
