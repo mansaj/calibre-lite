@@ -25,6 +25,7 @@
   import ConfirmRemoveDialog from "./lib/components/ConfirmRemoveDialog.svelte";
   import BulkEditDialog from "./lib/components/BulkEditDialog.svelte";
   import BookDetails from "./lib/components/BookDetails.svelte";
+  import CalibreImportDialog from "./lib/components/CalibreImportDialog.svelte";
 
   const SENDABLE_FORMATS = ["epub", "pdf", "docx", "txt"];
 
@@ -57,6 +58,8 @@
   let selectedTags = $state<string[]>([]);
   let bulkEditing = $state(false);
   let removingIds = $state<string[] | null>(null);
+  let calibreSource = $state<string | null>(null);
+  let calibreDestination = $state("");
 
   const facets = $derived(availableFacets(books));
   const visibleBooks = $derived(
@@ -156,35 +159,48 @@
     }
   }
 
+  // Default new library next to the chosen calibre folder, e.g. ~/Calibre Lite Library.
+  function defaultCalibreDestination(source: string): string {
+    const trimmed = source.replace(/\/+$/, "");
+    const idx = trimmed.lastIndexOf("/");
+    const parent = idx > 0 ? trimmed.slice(0, idx) : trimmed;
+    return `${parent}/Calibre Lite Library`;
+  }
+
   async function importFromCalibre() {
     error = null;
     notice = null;
-    try {
-      const calibre = await pickDirectory();
-      if (!calibre) {
-        return;
-      }
-      const destination = await pickDirectory();
-      if (!destination) {
-        return;
-      }
-      const outcome = await api.importCalibre(calibre, destination);
-      libraryPath = destination;
-      replaceBooks(outcome.books);
-      await loadCovers();
-      const parts = [
-        `Imported ${outcome.imported} book${outcome.imported === 1 ? "" : "s"} from calibre`,
-      ];
-      if (outcome.auto_fetched > 0) {
-        parts.push(`filled in metadata for ${outcome.auto_fetched}`);
-      }
-      if (outcome.skipped > 0) {
-        parts.push(`${outcome.skipped} skipped`);
-      }
-      notice = `${parts.join(", ")}.`;
-    } catch (e) {
-      error = String(e);
+    const source = await pickDirectory("Choose your calibre library folder");
+    if (!source) {
+      return;
     }
+    calibreSource = source;
+    calibreDestination = defaultCalibreDestination(source);
+  }
+
+  async function runCalibreImport(source: string, destination: string) {
+    const outcome = await api.importCalibre(source, destination);
+    if (outcome.imported === 0) {
+      throw new Error(
+        outcome.skipped > 0
+          ? `No books could be imported from that calibre folder (${outcome.skipped} skipped).`
+          : "No books were found in that calibre folder — is it your calibre library?",
+      );
+    }
+    libraryPath = destination;
+    replaceBooks(outcome.books);
+    await loadCovers();
+    const parts = [
+      `Imported ${outcome.imported} book${outcome.imported === 1 ? "" : "s"} from calibre`,
+    ];
+    if (outcome.auto_fetched > 0) {
+      parts.push(`filled in metadata for ${outcome.auto_fetched}`);
+    }
+    if (outcome.skipped > 0) {
+      parts.push(`${outcome.skipped} skipped`);
+    }
+    notice = `${parts.join(", ")}.`;
+    calibreSource = null;
   }
 
   function importNotice(prefix: string, fileCount: number, autoFetched: number) {
@@ -634,6 +650,14 @@
       count={removingIds.length}
       onconfirm={confirmRemove}
       oncancel={() => (removingIds = null)}
+    />
+  {/if}
+  {#if calibreSource}
+    <CalibreImportDialog
+      source={calibreSource}
+      defaultDestination={calibreDestination}
+      onimport={runCalibreImport}
+      onclose={() => (calibreSource = null)}
     />
   {/if}
   {#if bulkEditing && selectedBooks.length > 0}

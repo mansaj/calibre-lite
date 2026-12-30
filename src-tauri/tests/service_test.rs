@@ -730,3 +730,29 @@ fn usb_send_validates_format_and_file_presence() {
     let err = h.service.send_to_kindle_usb(&id, "epub").unwrap_err();
     assert!(matches!(err, CoreError::UnsupportedFormat(_)));
 }
+
+#[test]
+fn import_calibre_rejects_empty_folders_and_destinations_inside_the_source() {
+    let h = harness();
+    let calibre = h.tmp.path().join("calibre");
+    std::fs::create_dir_all(calibre.join("No Books")).unwrap();
+    let dest = h.tmp.path().join("new-library");
+    let err = h
+        .service
+        .import_calibre(calibre.to_str().unwrap(), dest.to_str().unwrap())
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Metadata(_)));
+    assert_eq!(h.service.library_path().unwrap(), None);
+
+    // Destination inside the calibre folder is refused.
+    let real = h.tmp.path().join("real-calibre");
+    let book_dir = real.join("Ada Author").join("Book (1)");
+    std::fs::create_dir_all(&book_dir).unwrap();
+    std::fs::copy(fixture("sample.epub"), book_dir.join("sample.epub")).unwrap();
+    let inside = real.join("library");
+    let err = h
+        .service
+        .import_calibre(real.to_str().unwrap(), inside.to_str().unwrap())
+        .unwrap_err();
+    assert!(matches!(err, CoreError::InvalidLibrary(_)));
+}

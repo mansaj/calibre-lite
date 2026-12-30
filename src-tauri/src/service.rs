@@ -276,8 +276,35 @@ impl Service {
         if !source.is_dir() {
             return Err(CoreError::not_found(&source));
         }
+        // Refuse a destination inside the calibre folder itself (scanning would loop).
+        let source_canon = source.canonicalize().unwrap_or_else(|_| source.clone());
+        let dest_path = PathBuf::from(library_path);
+        let dest_canon = dest_path.canonicalize().unwrap_or_else(|_| {
+            match (
+                dest_path.parent().and_then(|p| p.canonicalize().ok()),
+                dest_path.file_name(),
+            ) {
+                (Some(parent), Some(name)) => parent.join(name),
+                _ => dest_path.clone(),
+            }
+        });
+        if dest_canon == source_canon || dest_canon.starts_with(&source_canon) {
+            return Err(CoreError::InvalidLibrary(
+                "choose a library folder outside the calibre library folder".into(),
+            ));
+        }
         let mut library = Library::open(library_path)?;
         let result = library.import_calibre(&source)?;
+        if result.imported == 0 {
+            return Err(CoreError::Metadata(if result.skipped > 0 {
+                format!(
+                    "no books could be imported from that calibre folder ({} skipped)",
+                    result.skipped
+                )
+            } else {
+                "no books found in that calibre folder — is it your calibre library?".to_string()
+            }));
+        }
         let auto = self.settings()?.auto_fetch_metadata;
         let mut auto_fetched = 0;
         if auto {

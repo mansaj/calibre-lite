@@ -485,11 +485,9 @@ describe("v0.3 features", () => {
     return card as HTMLElement;
   }
 
-  it("offers both onboarding paths and imports from calibre", async () => {
+  it("offers both onboarding paths, asks once then imports from calibre with a default destination", async () => {
     vi.mocked(api.getLibraryPath).mockResolvedValue(null);
-    vi.mocked(dialog.pickDirectory)
-      .mockResolvedValueOnce("/home/reader/calibre")
-      .mockResolvedValueOnce("/home/reader/new-library");
+    vi.mocked(dialog.pickDirectory).mockResolvedValueOnce("/home/reader/calibre");
     vi.mocked(api.importCalibre).mockResolvedValue({
       books: [book],
       imported: 1,
@@ -503,25 +501,71 @@ describe("v0.3 features", () => {
     expect(screen.getByText("Start a new library")).toBeTruthy();
 
     await fireEvent.click(screen.getByTestId("path-calibre"));
+    const sheet = await waitFor(() =>
+      screen.getByRole("dialog", { name: "Import from Calibre" }),
+    );
+    expect(dialog.pickDirectory).toHaveBeenCalledTimes(1);
+    expect(within(sheet).getByTestId("calibre-source").textContent).toBe("/home/reader/calibre");
+    const destInput = within(sheet).getByLabelText("New library folder") as HTMLInputElement;
+    expect(destInput.value).toBe("/home/reader/Calibre Lite Library");
+
+    await fireEvent.click(within(sheet).getByText("Import"));
     await waitFor(() =>
       expect(api.importCalibre).toHaveBeenCalledWith(
         "/home/reader/calibre",
-        "/home/reader/new-library",
+        "/home/reader/Calibre Lite Library",
       ),
     );
     await waitFor(() => expect(screen.getByTestId("book-card")).toBeTruthy());
     expect(screen.getByText(/Imported 1 book from calibre/)).toBeTruthy();
   });
 
-  it("does nothing when the calibre destination pick is cancelled", async () => {
+  it("lets the user pick a different destination folder before importing", async () => {
     vi.mocked(api.getLibraryPath).mockResolvedValue(null);
     vi.mocked(dialog.pickDirectory)
       .mockResolvedValueOnce("/home/reader/calibre")
-      .mockResolvedValueOnce(null);
+      .mockResolvedValueOnce("/Volumes/Books/calibre-lite");
+    vi.mocked(api.importCalibre).mockResolvedValue({
+      books: [book],
+      imported: 0,
+      skipped: 0,
+      auto_fetched: 0,
+    });
+
     render(App);
     await waitFor(() => expect(screen.getByTestId("setup")).toBeTruthy());
     await fireEvent.click(screen.getByTestId("path-calibre"));
-    await waitFor(() => expect(dialog.pickDirectory).toHaveBeenCalledTimes(2));
+    const sheet = await waitFor(() =>
+      screen.getByRole("dialog", { name: "Import from Calibre" }),
+    );
+    await fireEvent.click(within(sheet).getByText("Choose another folder…"));
+    await waitFor(() =>
+      expect(
+        (within(sheet).getByLabelText("New library folder") as HTMLInputElement).value,
+      ).toBe("/Volumes/Books/calibre-lite"),
+    );
+    await fireEvent.click(within(sheet).getByText("Import"));
+    await waitFor(() =>
+      expect(api.importCalibre).toHaveBeenCalledWith(
+        "/home/reader/calibre",
+        "/Volumes/Books/calibre-lite",
+      ),
+    );
+    // Zero imported books is an error shown inside the dialog, which stays open.
+    await waitFor(() =>
+      expect(within(sheet).getByRole("alert").textContent).toContain("No books were found"),
+    );
+    expect(screen.queryByTestId("book-card")).toBeNull();
+  });
+
+  it("does nothing when the calibre folder pick is cancelled", async () => {
+    vi.mocked(api.getLibraryPath).mockResolvedValue(null);
+    vi.mocked(dialog.pickDirectory).mockResolvedValueOnce(null);
+    render(App);
+    await waitFor(() => expect(screen.getByTestId("setup")).toBeTruthy());
+    await fireEvent.click(screen.getByTestId("path-calibre"));
+    await waitFor(() => expect(dialog.pickDirectory).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("dialog", { name: "Import from Calibre" })).toBeNull();
     expect(api.importCalibre).not.toHaveBeenCalled();
   });
 

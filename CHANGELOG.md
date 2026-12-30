@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.1 — 2026-12-29
+
+- **Import from Calibre flow fixed**: one folder picker (with a title) opens a confirmation
+  dialog showing the calibre folder and the new library destination (default
+  `<calibre folder>/../Calibre Lite Library`, editable or choosable with a second picker).
+  Errors (no books found, destination inside the calibre folder) are shown inside that dialog
+  instead of silently closing.
+- Importing 0 books is now an error instead of opening an empty library.
+- The new library folder may not be inside the calibre library folder.
+- Setup path cards are centered.
+
 ## 0.3.0 — 2026-12-29
 
 Metadata, covers, migration and device paths.

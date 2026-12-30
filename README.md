@@ -154,8 +154,9 @@ docs/plans/       the product and implementation plan behind this release
     `.calibre-lite/trash/` in the library folder.
 13. Fetch metadata: candidates show cover previews; unticking Replace cover applies text only.
 14. Settings → toggle auto-fetch, drop a PDF with unknown author → notice reports filled count.
-15. First-run: Import from Calibre with a calibre library folder → books, series and covers land
-    in the chosen new library folder.
+15. First-run: Import from Calibre → pick the calibre library folder → the dialog offers a
+    new library folder next to it (editable / Choose another folder…) → Import → books, series
+    and covers land in the chosen new library folder.
 16. Find duplicates on two entries with the same title → merge → one entry keeps both formats.
 17. Settings → Watch folder → drop an EPUB into it → book appears within ~5 seconds.
 18. Select a book → Convert for Kindle (MOBI) → a MOBI badge appears; Send via USB copies the
