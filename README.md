@@ -29,6 +29,29 @@ What it does, and nothing else:
 Not in this app: built-in reader/editor, format conversion, plugins, news recipes, device
 drivers, full-text search, custom columns, DRM removal.
 
+## Install
+
+Release page: https://github.com/mansaj/calibre-lite/releases
+
+**Linux — Arch, Omarchy, or any distro without .deb/.rpm**: download
+`calibre-lite-0.2.0-x86_64-linux.tar.gz`, unpack and run the user installer (no sudo, no
+system package needed):
+
+```bash
+tar -xzf calibre-lite-0.2.0-x86_64-linux.tar.gz
+./calibre-lite-0.2.0/install-linux-user.sh
+```
+
+That installs `~/.local/bin/calibre-lite`, icons under `~/.local/share/icons/hicolor`, and a
+launcher entry (`~/.local/share/applications/calibre-lite.desktop`). Open **Calibre Lite** from
+your app launcher or run `calibre-lite`.
+
+**Debian/Ubuntu**: `sudo apt install ./Calibre.Lite_0.2.0_amd64.deb`
+**Fedora/openSUSE**: `sudo rpm -i Calibre.Lite-0.2.0-1.x86_64.rpm`
+**macOS** (Apple Silicon): open the `.dmg`, drag to Applications; unsigned, so right-click → Open
+the first time.
+**Windows**: run the `.msi` or the `setup.exe`.
+
 ## Development
 
 Prerequisites:
