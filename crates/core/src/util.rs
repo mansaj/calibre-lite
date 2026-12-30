@@ -21,6 +21,32 @@ pub fn book_key(meta: &BookMeta) -> String {
     )
 }
 
+/// Loose author match for merging duplicate calibre records: tolerates extra
+/// initials/honorifics ("Deepak Chopra" vs "Deepak Chopra M. D.") and reordered
+/// co-authors, but rejects different people who merely share a surname.
+pub fn authors_similar(a: &str, b: &str) -> bool {
+    if normalize_key(a) == normalize_key(b) {
+        return true;
+    }
+    fn tokens(s: &str) -> std::collections::BTreeSet<String> {
+        s.split(|c: char| !c.is_alphanumeric())
+            .map(|t| t.to_lowercase())
+            .filter(|t| t.chars().count() >= 2)
+            .collect()
+    }
+    let ta = tokens(a);
+    let tb = tokens(b);
+    if ta.is_empty() || tb.is_empty() {
+        return false;
+    }
+    if ta.is_subset(&tb) || tb.is_subset(&ta) {
+        return true;
+    }
+    let inter = ta.intersection(&tb).count();
+    let union = ta.union(&tb).count();
+    inter > 0 && inter * 10 >= union * 6
+}
+
 /// Directory-safe slug derived from text; never empty.
 pub fn slugify(input: &str) -> String {
     let mut out = String::new();

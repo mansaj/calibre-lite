@@ -44,7 +44,8 @@ What it does, and nothing else:
   (quote values with spaces). Sort by Year and by Series index; filter by Format, Tag and
   Series chips.
 - **Import from Calibre**: the first-run screen has two paths — **Import from Calibre** (reads
-  `metadata.opf` and `cover.*` from a calibre library folder) or **Start a new library**.
+  calibre's `metadata.db` for active books and all authors/tags/series/identifiers, plus
+  `cover.*`; falls back to `metadata.opf` when there is no database) or **Start a new library**.
 - **Find duplicates** and merge entries (formats, cover, empty series/tag; merged entries go
   to the library trash).
 - **Watch folder** in Settings: new book files dropped into it are imported automatically.

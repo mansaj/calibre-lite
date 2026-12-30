@@ -406,7 +406,16 @@ impl Library {
         by_key: &mut HashMap<String, Book>,
     ) -> Result<Book> {
         let key = util::book_key(&entry.meta);
-        let existing = by_key.get(&key).cloned();
+        let existing = by_key.get(&key).cloned().or_else(|| {
+            let title = util::normalize_key(&entry.meta.title);
+            by_key
+                .values()
+                .find(|b| {
+                    util::normalize_key(&b.meta.title) == title
+                        && util::authors_similar(&b.meta.author, &entry.meta.author)
+                })
+                .cloned()
+        });
 
         let (id, mut meta, added_at, mut formats, newly_created) = match existing {
             Some(book) => (book.id, book.meta, book.added_at, book.formats, false),

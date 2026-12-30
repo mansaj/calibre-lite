@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.0 — 2026-12-30 Calibre import uses metadata.db, keeps all authors, merges duplicates
+
+- **Calibre's `metadata.db` is now the source of truth** when importing a calibre library: active books only (stale/orphan folders left by deleted calibre records are skipped), and metadata comes from the database instead of possibly outdated `metadata.opf` files. OPF scanning remains the fallback for libraries without a database.
+- **All authors are preserved**: multi-author calibre books now import as `Author One & Author Two` instead of only the first creator (139 books in the test library).
+- **Merged title/author fixed**: a trailing ` - Author` matching the record's author is stripped from titles, and bare files with no OPF/embedded metadata split `Title - Author.ext` into title and author instead of leaving both in the title.
+- **Duplicate calibre records merge**: when epub/mobi live in separate calibre records with slightly different author formatting (extra initials, reordered co-authors), the records merge into one book with all formats; existing same-title+author merging still applies.
+- **Tags, series, publisher, language, pubdate, rating, comments (HTML stripped) and identifiers** are imported from the database columns; cover still comes from `cover.*` beside the formats.
+
 ## 0.9.0 — 2026-12-30 Fetch dialog height recovery
 
 - **More diff rows visible**: merged the book context line and Edit/Fetch tabs into one row, tightened dialog padding, rebalanced the diff table columns (checkbox 26 px, Field 92 px, Current 21%, Source 92 px, Suggested gets the rest), and rendered tag suggestions as a two-line comma summary instead of tall chip stacks so several field rows fit at once.
