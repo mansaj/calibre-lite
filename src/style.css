@@ -1924,3 +1924,18 @@ html::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius:
 .diff-scroll .suggestion-table th:nth-child(5) { width: 108px; }
 .diff-scroll .suggestion-table td:nth-child(5) { padding-left: 6px; padding-right: 6px; }
 .source-badge { font-size: 0.62rem; line-height: 1.25; }
+
+/* 0.11 updates section */
+.update-available { margin: 0; }
+.update-notes summary { cursor: pointer; color: var(--ink-muted); }
+.update-notes pre {
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font: inherit;
+  margin: 6px 0 0;
+  padding: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}

@@ -1,8 +1,10 @@
 //! Tauri shell: exposes core operations as commands to the Svelte front end.
 
 pub mod service;
+pub mod updater;
 
 use calibre_lite_core::duplicates::DuplicateGroup;
+use calibre_lite_core::update::{self, UpdateInfo};
 use calibre_lite_core::{
     AppSettings, Book, CoreError, CoverFetchOutcome, FetchOutcome, KindleSettings, MetaPatch,
     MetadataSources, TrashEntry,
@@ -75,6 +77,51 @@ fn open_book(app: tauri::AppHandle, state: Svc<'_>, id: String) -> Result<String
         .open_path(&path, None::<&str>)
         .map_err(|e| e.to_string())?;
     Ok(path)
+}
+
+/// Current app version.
+#[tauri::command]
+fn app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+/// Check GitHub Releases for a newer version and pick this platform's asset.
+#[tauri::command]
+async fn check_for_update() -> Result<UpdateInfo, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        update::fetch_latest_release(
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Download, verify, install the update and relaunch the app.
+#[tauri::command]
+async fn install_update(
+    asset_url: String,
+    asset_name: String,
+    asset_digest: Option<String>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        updater::install(&asset_url, &asset_name, asset_digest.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Open the GitHub release page for an available update.
+#[tauri::command]
+fn open_update_page(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    if !update::is_release_page(&url) {
+        return Err("refusing to open an unexpected link".to_string());
+    }
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| e.to_string())
 }
 
 /// Remove books: their folders move into the library's hidden trash.
@@ -387,6 +434,10 @@ pub fn run() {
             import_folder,
             rebuild_index,
             open_book,
+            app_version,
+            check_for_update,
+            install_update,
+            open_update_page,
             update_book,
             delete_books,
             update_books,

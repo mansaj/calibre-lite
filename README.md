@@ -43,6 +43,7 @@ What it does, and nothing else:
   `is:no-cover`, `is:no-year`, `is:unknown-author`, `is:no-tags`, `is:no-series`, `is:no-isbn`
   (quote values with spaces). Sort by Year and by Series index; filter by Format, Tag and
   Series chips.
+- **In-app updates**: Settings → General → Updates checks GitHub Releases and, when a newer version is available, offers **Install vX** — downloads the platform asset, verifies its SHA-256 digest, replaces the app and relaunches. Your library and settings stay where they are.
 - **Import from Calibre**: the first-run screen has two paths — **Import from Calibre** (reads
   calibre's `metadata.db` for active books and all authors/tags/series/identifiers, plus
   `cover.*`; falls back to `metadata.opf` when there is no database) or **Start a new library**.

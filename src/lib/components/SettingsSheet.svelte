@@ -1,6 +1,6 @@
 <script lang="ts">
   import * as api from "../api";
-  import type { Book, KindleSettings, KindleSettingsView, MetadataSources } from "../filter";
+  import type { Book, KindleSettings, KindleSettingsView, MetadataSources, UpdateInfo } from "../filter";
   import { pickDirectory } from "../dialog";
   import Dialog from "./Dialog.svelte";
   import Icon from "./Icon.svelte";
@@ -34,6 +34,12 @@
   let googleApiKeyInput = $state("");
   let loading = $state(true);
   let saving = $state(false);
+  let appVersionText = $state("");
+  let updateInfo = $state<UpdateInfo | null>(null);
+  let updateChecking = $state(false);
+  let updateInstalling = $state(false);
+  let updateError = $state<string | null>(null);
+  let updateMessage = $state<string | null>(null);
   let error = $state<string | null>(null);
   let message = $state<string | null>(null);
 
@@ -55,7 +61,11 @@
     loading = true;
     error = null;
     try {
-      const s = await api.getSettings();
+      const [s, version] = await Promise.all([
+        api.getSettings(),
+        api.appVersion().catch(() => ""),
+      ]);
+      appVersionText = version ?? "";
       autoFetch = Boolean(s.auto_fetch_metadata);
       watchFolder = s.watch_folder ?? null;
       metadataSources = s.metadata_sources ?? {
@@ -125,6 +135,57 @@
       error = e instanceof Error ? e.message : String(e);
     } finally {
       saving = false;
+    }
+  }
+
+  async function checkUpdates() {
+    updateChecking = true;
+    updateError = null;
+    updateMessage = null;
+    try {
+      const info = await api.checkForUpdate();
+      updateInfo = info;
+      if (info.current_version) {
+        appVersionText = info.current_version;
+      }
+      if (!info.update_available) {
+        updateMessage = `You're up to date (v${info.current_version}).`;
+      }
+    } catch (e) {
+      updateError = e instanceof Error ? e.message : String(e);
+    } finally {
+      updateChecking = false;
+    }
+  }
+
+  async function installUpdate() {
+    if (!updateInfo?.asset_url || !updateInfo.asset_name) {
+      return;
+    }
+    updateInstalling = true;
+    updateError = null;
+    updateMessage = null;
+    try {
+      updateMessage = await api.installUpdate(
+        updateInfo.asset_url,
+        updateInfo.asset_name,
+        updateInfo.asset_digest ?? null,
+      );
+    } catch (e) {
+      updateError = e instanceof Error ? e.message : String(e);
+    } finally {
+      updateInstalling = false;
+    }
+  }
+
+  async function openReleasePage() {
+    if (!updateInfo?.release_url) {
+      return;
+    }
+    try {
+      await api.openUpdatePage(updateInfo.release_url);
+    } catch (e) {
+      updateError = e instanceof Error ? e.message : String(e);
     }
   }
 
@@ -241,6 +302,45 @@
     {:else}
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       {#if message}<p class="hint" role="status">{message}</p>{/if}
+      <section class="field" data-testid="updates-section">
+        <span class="field-label">Updates</span>
+        <p class="hint">
+          {#if appVersionText}Calibre Lite v{appVersionText}. {/if}
+          Check GitHub for a newer version. Updating replaces the app in place; your library and settings stay where they are.
+        </p>
+        {#if updateInfo?.update_available}
+          <p class="update-available" role="status">
+            <strong>v{updateInfo.latest_version} is available.</strong>
+            {#if updateInfo.published_at}
+              Released {updateInfo.published_at.slice(0, 10)}.
+            {/if}
+          </p>
+          {#if updateInfo.release_notes}
+            <details class="update-notes">
+              <summary>What&apos;s new</summary>
+              <pre>{updateInfo.release_notes}</pre>
+            </details>
+          {/if}
+        {/if}
+        <div class="actions" style="justify-content: flex-start">
+          <button disabled={updateChecking || updateInstalling} onclick={checkUpdates}>
+            {updateChecking ? "Checking…" : "Check for updates"}
+          </button>
+          {#if updateInfo?.update_available && updateInfo.asset_url}
+            <button class="primary" disabled={updateInstalling || updateChecking} onclick={installUpdate}>
+              {updateInstalling ? "Installing…" : `Install v${updateInfo.latest_version}`}
+            </button>
+          {/if}
+          {#if updateInfo?.update_available}
+            <button disabled={updateInstalling} onclick={openReleasePage}>Release page</button>
+          {/if}
+        </div>
+        {#if updateInfo?.update_available && !updateInfo.asset_url}
+          <p class="hint">No automatic installer for this platform — open the release page to download it.</p>
+        {/if}
+        {#if updateMessage}<p class="hint" role="status">{updateMessage}</p>{/if}
+        {#if updateError}<p class="error" role="alert">{updateError}</p>{/if}
+      </section>
       <section class="field">
         <div class="toggle-row">
           <span class="field-label">Auto-fetch missing metadata</span>

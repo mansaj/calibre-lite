@@ -14,6 +14,7 @@ import type {
   KindleSettingsView,
   MetaPatch,
   TrashEntry,
+  UpdateInfo,
 } from "./filter";
 
 export const getLibraryPath = () => invoke<string | null>("library_path");
@@ -78,3 +79,9 @@ export const sendToKindle = (bookId: string, ext: string) =>
 export const listTrash = () => invoke<TrashEntry[]>("list_trash");
 export const restoreTrash = (entry: string) => invoke<Book[]>("restore_trash", { entry });
 export const emptyTrash = () => invoke<number>("empty_trash");
+
+export const appVersion = () => invoke<string>("app_version");
+export const checkForUpdate = () => invoke<UpdateInfo>("check_for_update");
+export const installUpdate = (assetUrl: string, assetName: string, assetDigest: string | null) =>
+  invoke<string>("install_update", { assetUrl, assetName, assetDigest });
+export const openUpdatePage = (url: string) => invoke<void>("open_update_page", { url });

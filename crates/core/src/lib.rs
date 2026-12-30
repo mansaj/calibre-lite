@@ -15,6 +15,7 @@ pub mod metadata_fetch;
 pub mod settings;
 pub mod time;
 pub mod types;
+pub mod update;
 pub mod usb;
 pub mod util;
 

@@ -183,3 +183,16 @@ export interface TrashEntry {
   trashed_at: number;
   reason: string;
 }
+
+export interface UpdateInfo {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_url: string;
+  release_notes: string;
+  published_at: string | null;
+  asset_name: string | null;
+  asset_url: string | null;
+  asset_digest: string | null;
+  asset_size: number | null;
+}

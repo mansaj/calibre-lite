@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.11.0 — 2026-12-30 In-app update check and one-click install
+
+- **Settings → General → Updates**: shows the running version, a **Check for updates** button that asks GitHub Releases for the latest version, and when a newer version exists shows its date, release notes under **What's new**, a **Release page** button, and **Install vX**.
+- **One-click install**: downloads the right asset for the platform (macOS `.dmg`, Windows NSIS `.exe` / `.msi`, Linux `.tar.gz`), verifies GitHub's SHA-256 digest when provided, refuses unknown download URLs and files over 80 MB, installs in place and relaunches.
+  - macOS: mounts the dmg read-only, copies the new app bundle next to the installed one with `ditto`, swaps it with a backup that is restored if the swap or relaunch fails, clears quarantine with `xattr -cr`, opens the new app and exits the old one.
+  - Linux: unpacks the tarball and atomically replaces the running binary.
+  - Windows: runs the NSIS installer silently (`/S`) or `msiexec /qn`, then relaunches.
+- **Library and settings persist across updates**: the app bundle/binary is replaced; `settings.sqlite` (per-user app data folder) and the chosen library folder are untouched.
+
 ## 0.10.0 — 2026-12-30 Calibre import uses metadata.db, keeps all authors, merges duplicates
 
 - **Calibre's `metadata.db` is now the source of truth** when importing a calibre library: active books only (stale/orphan folders left by deleted calibre records are skipped), and metadata comes from the database instead of possibly outdated `metadata.opf` files. OPF scanning remains the fallback for libraries without a database.

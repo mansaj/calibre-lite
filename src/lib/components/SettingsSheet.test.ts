@@ -3,6 +3,10 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/sve
 
 vi.mock("../api", () => ({
   getSettings: vi.fn(),
+  appVersion: vi.fn().mockResolvedValue("0.10.0"),
+  checkForUpdate: vi.fn(),
+  installUpdate: vi.fn(),
+  openUpdatePage: vi.fn(),
   setAutoFetchMetadata: vi.fn().mockResolvedValue(undefined),
   setMetadataSources: vi.fn().mockResolvedValue(undefined),
   setGoogleApiKey: vi.fn().mockResolvedValue(undefined),
@@ -26,6 +30,10 @@ function renderSheet() {
 }
 
 beforeEach(() => {
+  vi.mocked(api.appVersion).mockResolvedValue("0.10.0");
+  vi.mocked(api.checkForUpdate).mockReset();
+  vi.mocked(api.installUpdate).mockReset();
+  vi.mocked(api.openUpdatePage).mockReset();
   vi.mocked(api.getSettings).mockReset();
   vi.mocked(api.getSettings).mockResolvedValue({
     auto_fetch_metadata: false,
@@ -91,5 +99,56 @@ describe("SettingsSheet Google API key", () => {
         internet_archive: false,
       }),
     );
+  });
+});
+
+
+describe("SettingsSheet updates", () => {
+  const available = {
+    current_version: "0.10.0",
+    latest_version: "0.11.0",
+    update_available: true,
+    release_url: "https://github.com/mansaj/calibre-lite/releases/tag/v0.11.0",
+    release_notes: "Adds in-app updates.",
+    published_at: "2026-12-30T20:00:00Z",
+    asset_name: "Calibre.Lite_0.11.0_aarch64.dmg",
+    asset_url:
+      "https://github.com/mansaj/calibre-lite/releases/download/v0.11.0/Calibre.Lite_0.11.0_aarch64.dmg",
+    asset_digest: "sha256:abc",
+    asset_size: 7000000,
+  };
+
+  it("checks for an update, shows the install button and installs it", async () => {
+    vi.mocked(api.checkForUpdate).mockResolvedValue(available);
+    vi.mocked(api.installUpdate).mockResolvedValue("Update installed — restarting Calibre Lite…");
+    renderSheet();
+    await waitFor(() => expect(screen.getByText(/Calibre Lite v0\.10\.0/)).toBeTruthy());
+    await fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+    const install = await waitFor(() => screen.getByRole("button", { name: "Install v0.11.0" }));
+    expect(screen.getByText("v0.11.0 is available.")).toBeTruthy();
+    await fireEvent.click(install);
+    await waitFor(() =>
+      expect(api.installUpdate).toHaveBeenCalledWith(
+        available.asset_url,
+        available.asset_name,
+        "sha256:abc",
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByText("Update installed — restarting Calibre Lite…")).toBeTruthy(),
+    );
+  });
+
+  it("reports when the app is up to date", async () => {
+    vi.mocked(api.checkForUpdate).mockResolvedValue({
+      ...available,
+      latest_version: "0.10.0",
+      update_available: false,
+    });
+    renderSheet();
+    await waitFor(() => screen.getByRole("button", { name: "Check for updates" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+    await waitFor(() => expect(screen.getByText("You're up to date (v0.10.0).")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: /Install v/ })).toBeNull();
   });
 });
