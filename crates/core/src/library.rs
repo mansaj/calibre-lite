@@ -231,9 +231,55 @@ impl Library {
         if let Some(series) = patch.series {
             book.meta.series = series.and_then(non_empty);
         }
-        if let Some(tag) = patch.tag {
-            book.meta.tag = tag.and_then(non_empty);
+        if let Some(series_index) = patch.series_index {
+            match series_index {
+                Some(v) if !v.is_finite() || v < 0.0 => {
+                    return Err(CoreError::InvalidLibrary(
+                        "series index must be a non-negative number".into(),
+                    ));
+                }
+                Some(v) => book.meta.series_index = Some(v),
+                None => book.meta.series_index = None,
+            }
         }
+        if let Some(tags) = patch.tags {
+            let mut cleaned: Vec<String> = Vec::new();
+            for raw in tags {
+                let t = raw.trim().to_string();
+                if !t.is_empty() && !cleaned.iter().any(|x| x == &t) {
+                    cleaned.push(t);
+                }
+            }
+            book.meta.tags = cleaned;
+        }
+        if let Some(year) = patch.year {
+            match year {
+                Some(y) if !(1000..=2100).contains(&y) => {
+                    return Err(CoreError::InvalidLibrary(
+                        "year must be between 1000 and 2100".into(),
+                    ));
+                }
+                Some(y) => book.meta.year = Some(y),
+                None => book.meta.year = None,
+            }
+        }
+        if let Some(publisher) = patch.publisher {
+            book.meta.publisher = publisher.and_then(non_empty);
+        }
+        if let Some(language) = patch.language {
+            book.meta.language = language.and_then(non_empty);
+        }
+        if let Some(isbn) = patch.isbn {
+            book.meta.isbn = isbn.and_then(non_empty).map(|s| s.replace(['-', ' '], ""));
+        }
+        // Deprecated single-tag patch maps onto the tag list.
+        if let Some(tag) = patch.tag {
+            match tag.and_then(non_empty) {
+                Some(t) => book.meta.tags = vec![t],
+                None => book.meta.tags.clear(),
+            }
+        }
+        book.meta.legacy_tag = None;
         let dir = self.root.join(id);
         write_sidecar(&dir, &book.meta, &book.added_at)?;
         self.index.upsert_book(&book)?;
@@ -311,8 +357,25 @@ impl Library {
             if meta.series.is_none() {
                 meta.series = entry.meta.series.clone();
             }
-            if meta.tag.is_none() {
-                meta.tag = entry.meta.tag.clone();
+            if meta.series_index.is_none() {
+                meta.series_index = entry.meta.series_index;
+            }
+            if meta.year.is_none() {
+                meta.year = entry.meta.year;
+            }
+            if meta.publisher.is_none() {
+                meta.publisher = entry.meta.publisher.clone();
+            }
+            if meta.language.is_none() {
+                meta.language = entry.meta.language.clone();
+            }
+            if meta.isbn.is_none() {
+                meta.isbn = entry.meta.isbn.clone();
+            }
+            for tag in &entry.meta.tags {
+                if !meta.tags.iter().any(|t| t == tag) {
+                    meta.tags.push(tag.clone());
+                }
             }
             if let Some(CoverImage { ext, data }) = entry.cover {
                 if meta.cover.is_none() {
@@ -625,8 +688,25 @@ impl Library {
             if keep.meta.series.is_none() {
                 keep.meta.series = other.meta.series.clone();
             }
-            if keep.meta.tag.is_none() {
-                keep.meta.tag = other.meta.tag.clone();
+            if keep.meta.series_index.is_none() {
+                keep.meta.series_index = other.meta.series_index;
+            }
+            if keep.meta.year.is_none() {
+                keep.meta.year = other.meta.year;
+            }
+            if keep.meta.publisher.is_none() {
+                keep.meta.publisher = other.meta.publisher.clone();
+            }
+            if keep.meta.language.is_none() {
+                keep.meta.language = other.meta.language.clone();
+            }
+            if keep.meta.isbn.is_none() {
+                keep.meta.isbn = other.meta.isbn.clone();
+            }
+            for tag in &other.meta.tags {
+                if !keep.meta.tags.iter().any(|t| t == tag) {
+                    keep.meta.tags.push(tag.clone());
+                }
             }
 
             self.trash_dir(&other_dir, id)?;
@@ -758,7 +838,8 @@ impl Library {
         let mut had_sidecar = false;
         let sidecar: Option<Sidecar> = match sidecar_text.as_deref() {
             Some(text) => match serde_json::from_str::<Sidecar>(text) {
-                Ok(sc) => {
+                Ok(mut sc) => {
+                    sc.meta.fold_legacy_tag();
                     had_sidecar = true;
                     Some(sc)
                 }
@@ -847,8 +928,10 @@ impl Library {
 }
 
 fn write_sidecar(dir: &Path, meta: &BookMeta, added_at: &str) -> Result<()> {
+    let mut clean_meta = meta.clone();
+    clean_meta.legacy_tag = None;
     let sidecar = Sidecar {
-        meta: meta.clone(),
+        meta: clean_meta,
         added_at: added_at.to_string(),
     };
     let json = serde_json::to_string_pretty(&sidecar)

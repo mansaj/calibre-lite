@@ -110,10 +110,15 @@ fn extract_epub(path: &Path) -> Result<Extracted> {
         }
     }
 
-    Ok(Extracted {
-        meta: BookMeta::new(title, author),
-        cover,
-    })
+    let mut meta = BookMeta::new(title, author);
+    meta.publisher = parsed.publisher.clone();
+    meta.language = parsed.language.clone();
+    meta.year = parsed.date.as_deref().and_then(util::year_from_date);
+    let mut tags = parsed.subjects.clone();
+    tags.extend(parsed.keywords.clone());
+    meta.tags = util::clean_tags(tags);
+    meta.isbn = parsed.identifiers.iter().find_map(|i| util::clean_isbn(i));
+    Ok(Extracted { meta, cover })
 }
 
 fn cover_ext(path: &str, data: &[u8]) -> String {
@@ -165,6 +170,12 @@ fn attr_value(attr: &quick_xml::events::attributes::Attribute) -> Option<String>
 struct OpfInfo {
     title: Option<String>,
     creator: Option<String>,
+    publisher: Option<String>,
+    language: Option<String>,
+    date: Option<String>,
+    subjects: Vec<String>,
+    keywords: Vec<String>,
+    identifiers: Vec<String>,
     cover_href: Option<String>,
 }
 
@@ -187,6 +198,30 @@ fn parse_opf(xml: &str) -> OpfInfo {
                     current = Some("creator");
                     text_buf.clear();
                 }
+                "publisher" => {
+                    current = Some("publisher");
+                    text_buf.clear();
+                }
+                "language" => {
+                    current = Some("language");
+                    text_buf.clear();
+                }
+                "date" | "created" => {
+                    current = Some("date");
+                    text_buf.clear();
+                }
+                "subject" => {
+                    current = Some("subject");
+                    text_buf.clear();
+                }
+                "keywords" => {
+                    current = Some("keywords");
+                    text_buf.clear();
+                }
+                "identifier" => {
+                    current = Some("identifier");
+                    text_buf.clear();
+                }
                 "meta" => handle_meta_attrs(&e, &mut cover_id),
                 "item" => handle_item_attrs(&e, &mut manifest),
                 _ => {}
@@ -204,7 +239,20 @@ fn parse_opf(xml: &str) -> OpfInfo {
             Ok(Event::End(e)) => {
                 let qname = e.name().as_ref().to_string();
                 let local = local_name(&qname);
-                if current.is_some() && (local == "title" || local == "creator") {
+                if current.is_some()
+                    && matches!(
+                        local,
+                        "title"
+                            | "creator"
+                            | "publisher"
+                            | "language"
+                            | "date"
+                            | "created"
+                            | "subject"
+                            | "keywords"
+                            | "identifier"
+                    )
+                {
                     let which = current.take();
                     let trimmed = text_buf.trim().to_string();
                     if !trimmed.is_empty() {
@@ -213,6 +261,16 @@ fn parse_opf(xml: &str) -> OpfInfo {
                             Some("creator") if info.creator.is_none() => {
                                 info.creator = Some(trimmed)
                             }
+                            Some("publisher") if info.publisher.is_none() => {
+                                info.publisher = Some(trimmed)
+                            }
+                            Some("language") if info.language.is_none() => {
+                                info.language = Some(trimmed)
+                            }
+                            Some("date") if info.date.is_none() => info.date = Some(trimmed),
+                            Some("subject") => info.subjects.push(trimmed),
+                            Some("keywords") => info.keywords.push(trimmed),
+                            Some("identifier") => info.identifiers.push(trimmed),
                             _ => {}
                         }
                     }
@@ -297,16 +355,24 @@ fn extract_docx(path: &Path) -> Result<Extracted> {
         .creator
         .filter(|a| !a.trim().is_empty())
         .unwrap_or_else(|| "Unknown author".to_string());
-    Ok(Extracted {
-        meta: BookMeta::new(title, author),
-        cover: None,
-    })
+    let mut meta = BookMeta::new(title, author);
+    meta.publisher = parsed.publisher.clone();
+    meta.language = parsed.language.clone();
+    meta.year = parsed.date.as_deref().and_then(util::year_from_date);
+    let mut tags = parsed.subjects.clone();
+    tags.extend(parsed.keywords.iter().flat_map(|k| util::split_tags(k)));
+    meta.tags = util::clean_tags(tags);
+    meta.isbn = parsed.identifiers.iter().find_map(|i| util::clean_isbn(i));
+    Ok(Extracted { meta, cover: None })
 }
 
 fn extract_pdf(path: &Path) -> Result<Extracted> {
     let doc = lopdf::Document::load(path).map_err(|e| CoreError::metadata_at(path, e))?;
     let mut title: Option<String> = None;
     let mut author: Option<String> = None;
+    let mut subject: Option<String> = None;
+    let mut keywords: Option<String> = None;
+    let mut created: Option<String> = None;
     if let Ok(info_obj) = doc.trailer.get(b"Info") {
         let info_dict = match info_obj {
             lopdf::Object::Reference(id) => doc.get_object(*id).ok().and_then(|o| o.as_dict().ok()),
@@ -319,6 +385,15 @@ fn extract_pdf(path: &Path) -> Result<Extracted> {
             if let Ok(a) = dict.get(b"Author") {
                 author = pdf_text(a);
             }
+            if let Ok(s) = dict.get(b"Subject") {
+                subject = pdf_text(s);
+            }
+            if let Ok(k) = dict.get(b"Keywords") {
+                keywords = pdf_text(k);
+            }
+            if let Ok(c) = dict.get(b"CreationDate") {
+                created = pdf_text(c);
+            }
         }
     }
     let title = title
@@ -327,10 +402,17 @@ fn extract_pdf(path: &Path) -> Result<Extracted> {
     let author = author
         .filter(|a| !a.trim().is_empty())
         .unwrap_or_else(|| "Unknown author".to_string());
-    Ok(Extracted {
-        meta: BookMeta::new(title, author),
-        cover: None,
-    })
+    let mut meta = BookMeta::new(title, author);
+    let mut tags: Vec<String> = Vec::new();
+    if let Some(s) = subject {
+        tags.extend(util::split_tags(&s));
+    }
+    if let Some(k) = keywords {
+        tags.extend(util::split_tags(&k));
+    }
+    meta.tags = util::clean_tags(tags);
+    meta.year = created.as_deref().and_then(util::year_from_date);
+    Ok(Extracted { meta, cover: None })
 }
 
 fn pdf_text(obj: &lopdf::Object) -> Option<String> {

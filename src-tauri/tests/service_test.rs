@@ -440,7 +440,7 @@ fn update_books_patches_many_and_returns_the_full_list() {
         .unwrap();
     assert_eq!(updated.len(), 2);
     for b in &updated {
-        assert_eq!(b.meta.tag.as_deref(), Some("sci-fi"));
+        assert_eq!(b.meta.tags, vec!["sci-fi".to_string()]);
     }
 }
 
@@ -483,7 +483,7 @@ fn deleting_every_book_leaves_an_empty_list() {
 }
 
 #[test]
-fn apply_candidate_applies_text_and_cover() {
+fn apply_cover_url_downloads_and_applies_the_cover() {
     let h = harness_with_http(Box::new(MockHttp {
         ol: OL_COVER_JSON,
         bytes: Some(tiny_png()),
@@ -512,26 +512,34 @@ fn apply_candidate_applies_text_and_cover() {
 
     let outcome = h
         .service
-        .apply_candidate(&id, candidate.clone(), true)
+        .apply_cover_url(&id, candidate.cover_url.as_deref().unwrap())
         .unwrap();
     assert!(outcome.cover_applied);
     assert!(outcome.cover_error.is_none());
-    assert_eq!(outcome.book.meta.title, "The Sample Book");
-    assert_eq!(outcome.book.meta.author, "Ada Author");
     assert_eq!(outcome.book.meta.cover.as_deref(), Some("cover.png"));
     let cover_path = PathBuf::from(library.to_str().unwrap())
         .join(&id)
         .join("cover.png");
     assert!(cover_path.is_file());
 
-    // replace_cover=false never downloads the cover again (bytes would also pass).
-    let text_only = h.service.apply_candidate(&id, candidate, false).unwrap();
-    assert!(!text_only.cover_applied);
-    assert!(text_only.cover_error.is_none());
+    // Text fields are applied separately through update_book (per-field opt-in).
+    let updated = h
+        .service
+        .update_book(
+            &id,
+            MetaPatch {
+                year: Some(Some(1921)),
+                tags: Some(vec!["Fiction".into()]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(updated.meta.year, Some(1921));
+    assert_eq!(updated.meta.tags, vec!["Fiction".to_string()]);
 }
 
 #[test]
-fn apply_candidate_keeps_text_when_the_cover_fails() {
+fn apply_cover_url_reports_failure_and_keeps_the_book() {
     let h = harness_with_http(Box::new(MockHttp {
         ol: OL_COVER_JSON,
         bytes: None,
@@ -545,14 +553,14 @@ fn apply_candidate_keeps_text_when_the_cover_fails() {
         .books;
     let id = books[0].id.clone();
     let candidate = h.service.fetch_metadata(&id).unwrap().remove(0);
+    let url = candidate.cover_url.as_deref().unwrap();
 
-    let outcome = h.service.apply_candidate(&id, candidate, true).unwrap();
+    let outcome = h.service.apply_cover_url(&id, url).unwrap();
     assert!(!outcome.cover_applied);
     assert!(outcome.cover_error.is_some());
-    assert_eq!(outcome.book.meta.title, "The Sample Book");
-    assert_eq!(outcome.book.meta.author, "Ada Author");
     // The EPUB's own embedded cover (if any) survives a failed cover download.
     assert_eq!(outcome.book.meta.cover.as_deref(), Some("cover.png"));
+    assert_eq!(outcome.book.meta.title, "The Sample Book");
 }
 
 #[test]

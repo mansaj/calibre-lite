@@ -4,28 +4,60 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 /// Distinguish "field absent" (`None`) from JSON `null` (`Some(None)`), so
 /// `{"series": null}` clears a field while `{}` leaves it unchanged.
-fn double_option<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+fn double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: Deserializer<'de>,
+    T: Deserialize<'de>,
 {
-    Option::<String>::deserialize(deserializer).map(Some)
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 /// A book identity: the directory name inside the library folder.
 pub type BookId = String;
 
 /// Bibliographic fields the user sees and can edit.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BookMeta {
     pub title: String,
     pub author: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub series: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tag: Option<String>,
+    pub series_index: Option<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub year: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isbn: Option<String>,
+    /// v0.3 sidecars stored one `tag`; fold it into `tags` on load and never write it.
+    #[serde(rename = "tag", default, skip_serializing_if = "Option::is_none")]
+    pub legacy_tag: Option<String>,
     /// File name of the cover image inside the book directory, when one exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover: Option<String>,
+}
+
+impl Default for BookMeta {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            author: "Unknown author".to_string(),
+            series: None,
+            series_index: None,
+            tags: Vec::new(),
+            year: None,
+            publisher: None,
+            language: None,
+            isbn: None,
+            legacy_tag: None,
+            cover: None,
+        }
+    }
 }
 
 impl BookMeta {
@@ -34,9 +66,17 @@ impl BookMeta {
         Self {
             title: title.into(),
             author: author.into(),
-            series: None,
-            tag: None,
-            cover: None,
+            ..Default::default()
+        }
+    }
+
+    /// Move a legacy single `tag` into `tags` (called after loading a v0.3 sidecar).
+    pub fn fold_legacy_tag(&mut self) {
+        if let Some(tag) = self.legacy_tag.take() {
+            let tag = tag.trim().to_string();
+            if !tag.is_empty() && !self.tags.iter().any(|t| t == &tag) {
+                self.tags.insert(0, tag);
+            }
         }
     }
 }
@@ -52,7 +92,7 @@ pub struct FormatFile {
 }
 
 /// A library entry: metadata plus every format file attached to it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Book {
     pub id: BookId,
     pub meta: BookMeta,
@@ -62,18 +102,31 @@ pub struct Book {
 }
 
 /// Fields a user may change; `None` leaves the current value alone.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MetaPatch {
     pub title: Option<String>,
     pub author: Option<String>,
     #[serde(default, deserialize_with = "double_option")]
     pub series: Option<Option<String>>,
     #[serde(default, deserialize_with = "double_option")]
+    pub series_index: Option<Option<f32>>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub year: Option<Option<i32>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub publisher: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub language: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub isbn: Option<Option<String>>,
+    /// Deprecated single-tag patch kept for old callers: maps onto `tags`.
+    #[serde(default, deserialize_with = "double_option")]
     pub tag: Option<Option<String>>,
 }
 
 /// Sidecar file kept inside each book directory so edits survive an index rebuild.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Sidecar {
     #[serde(flatten)]
     pub meta: BookMeta,
@@ -81,7 +134,7 @@ pub struct Sidecar {
 }
 
 /// Extracted metadata plus an optional cover image ready to be written into a book directory.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Extracted {
     pub meta: BookMeta,
     pub cover: Option<CoverImage>,
@@ -101,6 +154,15 @@ pub struct Candidate {
     pub author: String,
     pub year: Option<i32>,
     pub source: String,
+    /// Subject/category suggestions, capped by the parsers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isbn: Option<String>,
     /// Full-size cover URL on the source site, when the candidate has a cover.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover_url: Option<String>,

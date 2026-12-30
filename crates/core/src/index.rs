@@ -5,6 +5,29 @@ use crate::types::{Book, BookMeta, FormatFile};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS books (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    author TEXT NOT NULL,
+    series TEXT,
+    series_index REAL,
+    tags TEXT NOT NULL DEFAULT '[]',
+    year INTEGER,
+    publisher TEXT,
+    language TEXT,
+    isbn TEXT,
+    cover TEXT,
+    added_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS formats (
+    book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    ext TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    PRIMARY KEY (book_id, ext)
+);";
+
 /// SQLite-backed book index.
 pub struct Index {
     conn: Connection,
@@ -25,26 +48,25 @@ impl Index {
         Ok(Self { conn })
     }
 
+    /// Create the schema; an older (pre-tags) cache is dropped because the sidecars are
+    /// authoritative and the index is rebuilt from them.
     fn init(conn: &Connection) -> Result<()> {
-        conn.execute_batch(
-            "PRAGMA foreign_keys = ON;
-             CREATE TABLE IF NOT EXISTS books (
-                 id TEXT PRIMARY KEY,
-                 title TEXT NOT NULL,
-                 author TEXT NOT NULL,
-                 series TEXT,
-                 tag TEXT,
-                 cover TEXT,
-                 added_at TEXT NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS formats (
-                 book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
-                 ext TEXT NOT NULL,
-                 filename TEXT NOT NULL,
-                 bytes INTEGER NOT NULL,
-                 PRIMARY KEY (book_id, ext)
-             );",
+        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        let has_books: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'books')",
+            [],
+            |row| row.get(0),
         )?;
+        if has_books {
+            let mut stmt = conn.prepare("PRAGMA table_info(books)")?;
+            let columns: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if !columns.iter().any(|c| c == "tags") {
+                conn.execute_batch("DROP TABLE IF EXISTS formats; DROP TABLE IF EXISTS books;")?;
+            }
+        }
+        conn.execute_batch(SCHEMA)?;
         Ok(())
     }
 
@@ -55,50 +77,35 @@ impl Index {
         Ok(())
     }
 
-    /// Replace the whole index with `books` in one transaction.
-    pub fn replace_all(&self, books: &[Book]) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
-        tx.execute_batch("DELETE FROM formats; DELETE FROM books;")?;
-        for book in books {
-            tx.execute(
-                "INSERT INTO books (id, title, author, series, tag, cover, added_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    book.id,
-                    book.meta.title,
-                    book.meta.author,
-                    book.meta.series,
-                    book.meta.tag,
-                    book.meta.cover,
-                    book.added_at
-                ],
-            )?;
-            for f in &book.formats {
-                tx.execute(
-                    "INSERT INTO formats (book_id, ext, filename, bytes) VALUES (?1, ?2, ?3, ?4)",
-                    params![book.id, f.ext, f.filename, f.bytes as i64],
-                )?;
-            }
-        }
-        tx.commit()?;
-        Ok(())
+    fn encode_tags(tags: &[String]) -> String {
+        serde_json::to_string(tags).unwrap_or_else(|_| "[]".to_string())
     }
 
-    /// Insert or replace a book and its format rows.
-    pub fn upsert_book(&self, book: &Book) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+    fn decode_tags(text: &str) -> Vec<String> {
+        serde_json::from_str::<Vec<String>>(text).unwrap_or_default()
+    }
+
+    fn insert_book(tx: &rusqlite::Transaction<'_>, book: &Book) -> Result<()> {
         tx.execute(
-            "INSERT INTO books (id, title, author, series, tag, cover, added_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO books
+             (id, title, author, series, series_index, tags, year, publisher, language, isbn, cover, added_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(id) DO UPDATE SET
                  title = excluded.title, author = excluded.author, series = excluded.series,
-                 tag = excluded.tag, cover = excluded.cover, added_at = excluded.added_at",
+                 series_index = excluded.series_index, tags = excluded.tags, year = excluded.year,
+                 publisher = excluded.publisher, language = excluded.language, isbn = excluded.isbn,
+                 cover = excluded.cover, added_at = excluded.added_at",
             params![
                 book.id,
                 book.meta.title,
                 book.meta.author,
                 book.meta.series,
-                book.meta.tag,
+                book.meta.series_index.map(f64::from),
+                Self::encode_tags(&book.meta.tags),
+                book.meta.year,
+                book.meta.publisher,
+                book.meta.language,
+                book.meta.isbn,
                 book.meta.cover,
                 book.added_at
             ],
@@ -109,6 +116,24 @@ impl Index {
                 "INSERT INTO formats (book_id, ext, filename, bytes) VALUES (?1, ?2, ?3, ?4)",
                 params![book.id, f.ext, f.filename, f.bytes as i64],
             )?;
+        }
+        Ok(())
+    }
+
+    /// Insert or replace a book and its format rows.
+    pub fn upsert_book(&self, book: &Book) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        Self::insert_book(&tx, book)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Replace the whole index with `books` in one transaction.
+    pub fn replace_all(&self, books: &[Book]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute_batch("DELETE FROM formats; DELETE FROM books;")?;
+        for book in books {
+            Self::insert_book(&tx, book)?;
         }
         tx.commit()?;
         Ok(())
@@ -121,36 +146,44 @@ impl Index {
         Ok(())
     }
 
+    fn row_to_parts(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, BookMeta, String)> {
+        let tags_text: String = row.get(5)?;
+        Ok((
+            row.get(0)?,
+            BookMeta {
+                title: row.get(1)?,
+                author: row.get(2)?,
+                series: row.get(3)?,
+                series_index: row.get::<_, Option<f64>>(4)?.map(|v| v as f32),
+                tags: Self::decode_tags(&tags_text),
+                year: row.get(6)?,
+                publisher: row.get(7)?,
+                language: row.get(8)?,
+                isbn: row.get(9)?,
+                legacy_tag: None,
+                cover: row.get(10)?,
+            },
+            row.get(11)?,
+        ))
+    }
+
+    const SELECT_COLUMNS: &'static str =
+        "id, title, author, series, series_index, tags, year, publisher, language, isbn, cover, added_at";
+
     /// All books ordered by title then author, case-insensitively.
     pub fn list_books(&self) -> Result<Vec<Book>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, title, author, series, tag, cover, added_at FROM books
-             ORDER BY title COLLATE NOCASE, author COLLATE NOCASE",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, Option<String>>(3)?,
-                row.get::<_, Option<String>>(4)?,
-                row.get::<_, Option<String>>(5)?,
-                row.get::<_, String>(6)?,
-            ))
-        })?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {} FROM books ORDER BY title COLLATE NOCASE, author COLLATE NOCASE",
+            Self::SELECT_COLUMNS
+        ))?;
+        let rows = stmt.query_map([], Self::row_to_parts)?;
         let mut books = Vec::new();
         for row in rows {
-            let (id, title, author, series, tag, cover, added_at) = row?;
+            let (id, meta, added_at) = row?;
             let formats = self.formats_for(&id)?;
             books.push(Book {
                 id,
-                meta: BookMeta {
-                    title,
-                    author,
-                    series,
-                    tag,
-                    cover,
-                },
+                meta,
                 formats,
                 added_at,
             });
@@ -163,34 +196,18 @@ impl Index {
         let row = self
             .conn
             .query_row(
-                "SELECT id, title, author, series, tag, cover, added_at FROM books WHERE id = ?1",
+                &format!("SELECT {} FROM books WHERE id = ?1", Self::SELECT_COLUMNS),
                 params![id],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, Option<String>>(3)?,
-                        row.get::<_, Option<String>>(4)?,
-                        row.get::<_, Option<String>>(5)?,
-                        row.get::<_, String>(6)?,
-                    ))
-                },
+                Self::row_to_parts,
             )
             .optional()?;
-        let Some((id, title, author, series, tag, cover, added_at)) = row else {
+        let Some((id, meta, added_at)) = row else {
             return Ok(None);
         };
         let formats = self.formats_for(&id)?;
         Ok(Some(Book {
             id,
-            meta: BookMeta {
-                title,
-                author,
-                series,
-                tag,
-                cover,
-            },
+            meta,
             formats,
             added_at,
         }))
@@ -204,13 +221,59 @@ impl Index {
             Ok(FormatFile {
                 ext: row.get(0)?,
                 filename: row.get(1)?,
-                bytes: row.get::<_, i64>(2)?.max(0) as u64,
+                bytes: row.get::<_, i64>(2)? as u64,
             })
         })?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
+        let mut formats = Vec::new();
+        for row in rows {
+            formats.push(row?);
         }
-        Ok(out)
+        Ok(formats)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_pre_tags_schema_is_dropped_and_recreated() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("index.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "PRAGMA foreign_keys = ON;
+                 CREATE TABLE books (id TEXT PRIMARY KEY, title TEXT NOT NULL, author TEXT NOT NULL,
+                     series TEXT, tag TEXT, cover TEXT, added_at TEXT NOT NULL);
+                 CREATE TABLE formats (book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+                     ext TEXT NOT NULL, filename TEXT NOT NULL, bytes INTEGER NOT NULL,
+                     PRIMARY KEY (book_id, ext));
+                 INSERT INTO books VALUES ('old', 'Old', 'A', NULL, 't', NULL, '2026-01-01T00:00:00Z');",
+            )
+            .unwrap();
+        }
+        let index = Index::open(&path).unwrap();
+        assert!(index.list_books().unwrap().is_empty(), "old cache dropped");
+        let conn = Connection::open(&path).unwrap();
+        let mut stmt = conn.prepare("PRAGMA table_info(books)").unwrap();
+        let cols: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        for expected in [
+            "tags",
+            "year",
+            "publisher",
+            "language",
+            "isbn",
+            "series_index",
+        ] {
+            assert!(
+                cols.iter().any(|c| c == expected),
+                "missing {expected}: {cols:?}"
+            );
+        }
     }
 }

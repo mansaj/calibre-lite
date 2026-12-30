@@ -98,16 +98,11 @@ async fn update_books(
         .map_err(err)
 }
 
-/// Apply a metadata candidate (title/author and optionally the cover).
+/// Download a suggested cover URL and apply it to a book.
 #[tauri::command]
-async fn apply_candidate(
-    state: Svc<'_>,
-    id: String,
-    candidate: Candidate,
-    replace_cover: bool,
-) -> Result<ApplyOutcome, String> {
+async fn apply_cover_url(state: Svc<'_>, id: String, url: String) -> Result<ApplyOutcome, String> {
     let svc = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || svc.apply_candidate(&id, candidate, replace_cover))
+    tauri::async_runtime::spawn_blocking(move || svc.apply_cover_url(&id, &url))
         .await
         .map_err(|e| e.to_string())?
         .map_err(err)
@@ -317,7 +312,7 @@ pub fn run() {
             update_book,
             delete_books,
             update_books,
-            apply_candidate,
+            apply_cover_url,
             get_settings,
             set_auto_fetch_metadata,
             set_watch_folder,

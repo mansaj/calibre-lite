@@ -180,6 +180,74 @@ pub fn resolve_zip_href(opf_path: &str, href: &str) -> String {
     parts.join("/")
 }
 
+/// First plausible 4-digit year in a date/identifier string (ignores digit runs longer than 4).
+pub fn year_from_date(input: &str) -> Option<i32> {
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i + 4 <= bytes.len() {
+        if bytes[i..i + 4].iter().all(|b| b.is_ascii_digit()) {
+            let start_ok = i == 0 || !bytes[i - 1].is_ascii_digit();
+            let end_ok = i + 4 == bytes.len() || !bytes[i + 4].is_ascii_digit();
+            if start_ok && end_ok {
+                if let Ok(text) = std::str::from_utf8(&bytes[i..i + 4]) {
+                    if let Ok(year) = text.parse::<i32>() {
+                        if (1000..=2100).contains(&year) {
+                            return Some(year);
+                        }
+                    }
+                }
+            }
+            i += 4;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+/// Extract an ISBN-13 (preferred) or ISBN-10 from an identifier string such as `urn:isbn:978...`.
+pub fn clean_isbn(input: &str) -> Option<String> {
+    let mut runs: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for c in input.chars() {
+        if c.is_ascii_digit() || c == 'X' || c == 'x' {
+            cur.push(c.to_ascii_uppercase());
+        } else if !cur.is_empty() {
+            runs.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        runs.push(cur);
+    }
+    if let Some(isbn13) = runs
+        .iter()
+        .find(|r| r.len() == 13 && r.chars().all(|c| c.is_ascii_digit()))
+    {
+        return Some(isbn13.clone());
+    }
+    runs.into_iter().find(|r| r.len() == 10)
+}
+
+/// Trim tags, drop empties and case-insensitive duplicates while keeping order.
+pub fn clean_tags<I: IntoIterator<Item = String>>(items: I) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in items {
+        let tag = raw.trim().to_string();
+        if tag.is_empty() {
+            continue;
+        }
+        if !out.iter().any(|t| t.eq_ignore_ascii_case(&tag)) {
+            out.push(tag);
+        }
+    }
+    out
+}
+
+/// Split a keywords/subjects string on commas and semicolons into clean tags.
+pub fn split_tags(text: &str) -> Vec<String> {
+    clean_tags(text.split([',', ';']).map(|s| s.to_string()))
+}
+
 /// Detect an image type from magic bytes and return its file extension.
 pub fn image_ext(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() < 12 {

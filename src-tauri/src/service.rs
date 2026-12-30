@@ -200,17 +200,45 @@ impl Service {
             let Some(top) = candidates.first() else {
                 continue;
             };
+            // Fill empty fields only; never overwrite what the user already has.
+            let meta = &book.meta;
             let patch = MetaPatch {
-                title: Some(top.title.clone()),
                 author: Some(top.author.clone()),
+                year: if meta.year.is_none() {
+                    top.year.map(Some)
+                } else {
+                    None
+                },
+                publisher: if meta.publisher.is_none() {
+                    top.publisher.clone().map(Some)
+                } else {
+                    None
+                },
+                language: if meta.language.is_none() {
+                    top.language.clone().map(Some)
+                } else {
+                    None
+                },
+                isbn: if meta.isbn.is_none() {
+                    top.isbn.clone().map(Some)
+                } else {
+                    None
+                },
+                tags: if meta.tags.is_empty() && !top.tags.is_empty() {
+                    Some(top.tags.clone())
+                } else {
+                    None
+                },
                 ..Default::default()
             };
             if self.update_book(id, patch).is_err() {
                 continue;
             }
-            if let Some(url) = &top.cover_url {
-                if let Ok(bytes) = self.http.get_bytes(url) {
-                    let _ = self.with_library(|lib| lib.apply_cover(id, &bytes));
+            if meta.cover.is_none() {
+                if let Some(url) = &top.cover_url {
+                    if let Ok(bytes) = self.http.get_bytes(url) {
+                        let _ = self.with_library(|lib| lib.apply_cover(id, &bytes));
+                    }
                 }
             }
             filled += 1;
@@ -343,35 +371,12 @@ impl Service {
         })
     }
 
-    /// Apply a metadata candidate: title/author always, cover when requested and available.
-    pub fn apply_candidate(
-        &self,
-        id: &str,
-        candidate: Candidate,
-        replace_cover: bool,
-    ) -> Result<ApplyOutcome, CoreError> {
-        let book = self.update_book(
-            id,
-            MetaPatch {
-                title: Some(candidate.title.clone()),
-                author: Some(candidate.author.clone()),
-                ..Default::default()
-            },
-        )?;
-        if !replace_cover {
-            return Ok(ApplyOutcome {
-                book,
-                cover_applied: false,
-                cover_error: None,
-            });
-        }
-        let Some(url) = candidate.cover_url.as_deref() else {
-            return Ok(ApplyOutcome {
-                book,
-                cover_applied: false,
-                cover_error: None,
-            });
-        };
+    /// Download a candidate cover URL and apply it to a book; text fields are applied
+    /// separately through `update_book` per chosen field.
+    pub fn apply_cover_url(&self, id: &str, url: &str) -> Result<ApplyOutcome, CoreError> {
+        let book = self
+            .with_library(|lib| lib.get_book(id))?
+            .ok_or_else(|| CoreError::InvalidLibrary(format!("no such book: {id}")))?;
         match self.http.get_bytes(url) {
             Ok(bytes) => match self.with_library(|lib| lib.apply_cover(id, &bytes)) {
                 Ok(book) => Ok(ApplyOutcome {

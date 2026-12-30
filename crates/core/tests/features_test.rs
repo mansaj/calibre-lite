@@ -107,8 +107,12 @@ fn make_calibre_library(root: &Path) {
     <dc:creator opf:role="aut">Ada Author</dc:creator>
     <dc:subject>Fiction</dc:subject>
     <dc:subject>Second Subject</dc:subject>
+    <dc:publisher>Acme Press</dc:publisher>
+    <dc:language>en</dc:language>
+    <dc:date>1965-01-01</dc:date>
+    <dc:identifier opf:scheme="ISBN">urn:isbn:9783161484100</dc:identifier>
     <meta name="calibre:series" content="Saga"/>
-    <meta name="calibre:series_index" content="1"/>
+    <meta name="calibre:series_index" content="2"/>
   </metadata>
 </package>"#,
     )
@@ -144,7 +148,12 @@ fn import_calibre_reads_opf_cover_and_files_and_merges_on_repeat() {
         .expect("sample book imported");
     assert_eq!(sample.meta.author, "Ada Author");
     assert_eq!(sample.meta.series.as_deref(), Some("Saga"));
-    assert_eq!(sample.meta.tag.as_deref(), Some("Fiction"));
+    assert_eq!(sample.meta.tags, vec!["Fiction", "Second Subject"]);
+    assert_eq!(sample.meta.publisher.as_deref(), Some("Acme Press"));
+    assert_eq!(sample.meta.language.as_deref(), Some("en"));
+    assert_eq!(sample.meta.year, Some(1965));
+    assert_eq!(sample.meta.isbn.as_deref(), Some("9783161484100"));
+    assert_eq!(sample.meta.series_index, Some(2.0));
     assert_eq!(sample.meta.cover.as_deref(), Some("cover.png"));
     assert!(lib.root().join(&sample.id).join("cover.png").is_file());
     assert!(sample.formats.iter().any(|f| f.ext == "epub"));
@@ -228,7 +237,7 @@ fn find_duplicates_by_title_and_by_file_then_merge() {
         .merge_books(&keep.id, std::slice::from_ref(&doc_book))
         .unwrap();
     assert_eq!(merged.meta.series.as_deref(), Some("Merged Saga"));
-    assert_eq!(merged.meta.tag.as_deref(), Some("merged-tag"));
+    assert_eq!(merged.meta.tags, vec!["merged-tag"]);
     let exts: Vec<&str> = merged.formats.iter().map(|f| f.ext.as_str()).collect();
     assert!(
         exts.contains(&"epub") && exts.contains(&"docx"),
@@ -449,4 +458,42 @@ fn convert_epub_to_mobi_produces_a_readable_mobi() {
     let epub_bad = copy_fixture("corrupt.epub", tmp.path());
     lib.import_files(&[epub_bad]).unwrap_err();
     let _ = BookMeta::new("x", "y");
+}
+
+#[test]
+fn legacy_sidecar_tag_folds_into_tags_and_is_not_written_back() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("library");
+    let book_dir = root.join("legacy-book");
+    fs::create_dir_all(&book_dir).unwrap();
+    fs::copy(fixture("sample.epub"), book_dir.join("sample.epub")).unwrap();
+    fs::write(
+        book_dir.join("metadata.json"),
+        r#"{"title":"Legacy Book","author":"Ada Author","tag":"Old Tag","added_at":"2026-01-01T00:00:00Z"}"#,
+    )
+    .unwrap();
+
+    let mut lib = Library::open(&root).unwrap();
+    let books = lib.rebuild_index().unwrap();
+    assert_eq!(books.len(), 1);
+    assert_eq!(books[0].meta.tags, vec!["Old Tag"]);
+
+    // Any edit rewrites the sidecar in the new shape: tags list, no legacy "tag" key.
+    lib.update_meta(
+        &books[0].id,
+        MetaPatch {
+            publisher: Some(Some("Acme Press".into())),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let saved = fs::read_to_string(book_dir.join("metadata.json")).unwrap();
+    assert!(saved.contains("\"tags\""), "saved: {saved}");
+    assert!(
+        !saved.contains("\"tag\""),
+        "legacy tag key still present: {saved}"
+    );
+    let reloaded = lib.rebuild_index().unwrap();
+    assert_eq!(reloaded[0].meta.tags, vec!["Old Tag"]);
+    assert_eq!(reloaded[0].meta.publisher.as_deref(), Some("Acme Press"));
 }

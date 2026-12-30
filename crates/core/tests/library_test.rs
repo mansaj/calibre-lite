@@ -84,6 +84,7 @@ fn edits_survive_index_rebuild_with_both_formats() {
             author: None,
             series: Some(Some("The Series".into())),
             tag: Some(Some("favorite".into())),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -95,7 +96,7 @@ fn edits_survive_index_rebuild_with_both_formats() {
     assert_eq!(book.id, id);
     assert_eq!(book.meta.title, "Edited Title");
     assert_eq!(book.meta.series.as_deref(), Some("The Series"));
-    assert_eq!(book.meta.tag.as_deref(), Some("favorite"));
+    assert_eq!(book.meta.tags, vec!["favorite"]);
     assert_eq!(book.formats.len(), 2);
     assert_eq!(book.meta.cover.as_deref(), Some("cover.png"));
 }
@@ -190,12 +191,12 @@ fn clearing_series_and_tag_removes_them() {
         )
         .unwrap();
     assert_eq!(cleared.meta.series, None);
-    assert_eq!(cleared.meta.tag, None);
+    assert!(cleared.meta.tags.is_empty());
 
     // The cleared state also survives a rebuild.
     let books = lib.rebuild_index().unwrap();
     assert_eq!(books[0].meta.series, None);
-    assert_eq!(books[0].meta.tag, None);
+    assert!(books[0].meta.tags.is_empty());
 }
 
 #[test]
@@ -273,7 +274,7 @@ fn update_only_tag_leaves_title_and_author_unchanged() {
         .unwrap();
     assert_eq!(updated.meta.title, "The Sample Book");
     assert_eq!(updated.meta.author, "Ada Author");
-    assert_eq!(updated.meta.tag.as_deref(), Some("to read"));
+    assert_eq!(updated.meta.tags, vec!["to read"]);
 }
 
 #[test]
@@ -383,7 +384,7 @@ fn bulk_update_sets_tag_and_clears_series_without_touching_other_books() {
         .unwrap();
     assert_eq!(updated.len(), 3);
     for book in &updated {
-        assert_eq!(book.meta.tag.as_deref(), Some("sci-fi"));
+        assert_eq!(book.meta.tags, vec!["sci-fi"]);
         assert_eq!(book.meta.series, None);
     }
 
@@ -394,7 +395,7 @@ fn bulk_update_sets_tag_and_clears_series_without_touching_other_books() {
         .into_iter()
         .find(|b| b.id == untouched)
         .unwrap();
-    assert_eq!(other.meta.tag, None);
+    assert!(other.meta.tags.is_empty());
     assert_eq!(other.meta.series, None);
 
     // Persisted in sidecars: reopening the library shows the change.
@@ -402,7 +403,7 @@ fn bulk_update_sets_tag_and_clears_series_without_touching_other_books() {
     let books = reopened.list_books().unwrap();
     for id in &selected {
         let b = books.iter().find(|b| &b.id == id).unwrap();
-        assert_eq!(b.meta.tag.as_deref(), Some("sci-fi"));
+        assert_eq!(b.meta.tags, vec!["sci-fi"]);
         assert_eq!(b.meta.series, None);
     }
 }
@@ -445,5 +446,5 @@ fn bulk_update_rejects_empty_and_unknown_selections_atomically() {
     assert!(matches!(err, CoreError::InvalidLibrary(_)));
     // The valid book was not modified either (validated before any write).
     let book = lib.get_book(&good).unwrap().unwrap();
-    assert_eq!(book.meta.tag, None);
+    assert!(book.meta.tags.is_empty());
 }

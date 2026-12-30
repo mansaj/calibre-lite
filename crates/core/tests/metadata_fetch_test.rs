@@ -223,3 +223,38 @@ fn malformed_json_is_ignored_not_panicked() {
     assert!(parse_open_library("not json").is_empty());
     assert!(parse_google_books("{{{").is_empty());
 }
+
+const OL_EXTRA: &str = r#"{"docs": [{"title": "Rich Book", "author_name": ["Ada Author"],
+  "first_publish_year": 1965, "subject": ["Fiction", "Space", "Fiction", "A", "B", "C"],
+  "publisher": ["Acme Press", "Other"], "language": ["en"], "isbn": ["0000000000", "9783161484100"]}]}"#;
+
+const GB_EXTRA: &str = r#"{"items": [{"volumeInfo": {"title": "Rich GBook", "authors": ["Grace Writer"],
+  "publishedDate": "2004-05-01", "categories": ["Science", "Fiction"],
+  "publisher": "GB Press", "language": "en",
+  "industryIdentifiers": [
+    {"type": "ISBN_10", "identifier": "316148410X"},
+    {"type": "ISBN_13", "identifier": "9783161484100"}
+  ]}}]}"#;
+
+#[test]
+fn open_library_extra_fields_are_parsed_and_capped() {
+    let c = parse_open_library(OL_EXTRA);
+    assert_eq!(c.len(), 1);
+    let book = &c[0];
+    assert_eq!(book.tags, vec!["Fiction", "Space", "A", "B", "C"]);
+    assert_eq!(book.publisher.as_deref(), Some("Acme Press"));
+    assert_eq!(book.language.as_deref(), Some("en"));
+    assert_eq!(book.isbn.as_deref(), Some("9783161484100"));
+    assert_eq!(book.year, Some(1965));
+}
+
+#[test]
+fn google_books_extra_fields_prefer_isbn_13() {
+    let c = parse_google_books(GB_EXTRA);
+    assert_eq!(c.len(), 1);
+    let book = &c[0];
+    assert_eq!(book.tags, vec!["Science", "Fiction"]);
+    assert_eq!(book.publisher.as_deref(), Some("GB Press"));
+    assert_eq!(book.language.as_deref(), Some("en"));
+    assert_eq!(book.isbn.as_deref(), Some("9783161484100"));
+}

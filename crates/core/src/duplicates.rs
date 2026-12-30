@@ -7,7 +7,7 @@ use std::io::Read;
 use std::path::Path;
 
 /// A group of library entries that look like the same book.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DuplicateGroup {
     /// Why the books were grouped: "same file" or "same title".
     pub reason: String,

@@ -179,6 +179,31 @@ fn https_ify(url: &str) -> String {
     }
 }
 
+fn first_string(value: &Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(|v| {
+            v.as_str().map(str::to_string).or_else(|| {
+                v.as_array()
+                    .and_then(|a| a.first())
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+        })
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn string_list(value: &Value, key: &str, cap: usize) -> Vec<String> {
+    let Some(list) = value.get(key).and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    util::clean_tags(list.iter().filter_map(Value::as_str).map(str::to_string))
+        .into_iter()
+        .take(cap)
+        .collect()
+}
+
 /// Parse Open Library `/search.json` into candidates.
 pub fn parse_open_library(body: &str) -> Vec<Candidate> {
     let Ok(json) = serde_json::from_str::<Value>(body) else {
@@ -209,11 +234,30 @@ pub fn parse_open_library(body: &str) -> Vec<Candidate> {
                 .get("cover_i")
                 .and_then(Value::as_i64)
                 .map(|id| format!("https://covers.openlibrary.org/b/id/{id}-L.jpg"));
+            let tags = string_list(doc, "subject", 5);
+            let publisher = first_string(doc, "publisher");
+            let language = first_string(doc, "language");
+            let isbn = doc.get("isbn").and_then(Value::as_array).and_then(|list| {
+                let cleaned: Vec<String> = list
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter_map(util::clean_isbn)
+                    .collect();
+                cleaned
+                    .iter()
+                    .find(|i| i.len() == 13)
+                    .or_else(|| cleaned.first())
+                    .cloned()
+            });
             out.push(Candidate {
                 title: title.to_string(),
                 author: author.to_string(),
                 year,
                 source: "openlibrary".to_string(),
+                tags,
+                publisher,
+                language,
+                isbn,
                 cover_url,
                 cover_preview: None,
             });
@@ -261,11 +305,49 @@ pub fn parse_google_books(body: &str) -> Vec<Candidate> {
                         .or_else(|| links.get("smallThumbnail").and_then(Value::as_str))
                 })
                 .map(https_ify);
+            let tags = string_list(info, "categories", 5);
+            let publisher = info
+                .get("publisher")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let language = info
+                .get("language")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let isbn = info
+                .get("industryIdentifiers")
+                .and_then(Value::as_array)
+                .and_then(|list| {
+                    let mut isbn13: Option<String> = None;
+                    let mut other: Option<String> = None;
+                    for id in list {
+                        let kind = id.get("type").and_then(Value::as_str).unwrap_or("");
+                        let value = id.get("identifier").and_then(Value::as_str).unwrap_or("");
+                        if let Some(clean) = util::clean_isbn(value) {
+                            if kind == "ISBN_13" && clean.len() == 13 {
+                                isbn13 = Some(clean);
+                                break;
+                            }
+                            if other.is_none() {
+                                other = Some(clean);
+                            }
+                        }
+                    }
+                    isbn13.or(other)
+                });
             out.push(Candidate {
                 title: title.to_string(),
                 author: author.to_string(),
                 year,
                 source: "googlebooks".to_string(),
+                tags,
+                publisher,
+                language,
+                isbn,
                 cover_url,
                 cover_preview: None,
             });
