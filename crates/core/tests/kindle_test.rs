@@ -186,6 +186,8 @@ fn settings_round_trip_without_storing_the_password() {
         library_path: Some("/books".into()),
         kindle: good_settings(),
         max_attachment_bytes: 25 * 1024 * 1024,
+        auto_fetch_metadata: false,
+        watch_folder: None,
     };
     store.save(&settings).unwrap();
     secrets.set_password("hunter2").unwrap();

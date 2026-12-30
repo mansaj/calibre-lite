@@ -101,6 +101,12 @@ pub struct Candidate {
     pub author: String,
     pub year: Option<i32>,
     pub source: String,
+    /// Full-size cover URL on the source site, when the candidate has a cover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_url: Option<String>,
+    /// Small cover preview inlined as a `data:` URL by fetch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_preview: Option<String>,
 }
 
 /// Kindle delivery settings, minus the SMTP password which lives in the OS keychain.
@@ -137,6 +143,12 @@ pub struct AppSettings {
     /// Mail attachment ceiling for Send to Kindle; defaults to 25 MiB.
     #[serde(default = "default_max_attachment_bytes")]
     pub max_attachment_bytes: u64,
+    /// Fill in missing metadata for newly imported books (off by default).
+    #[serde(default)]
+    pub auto_fetch_metadata: bool,
+    /// Folder watched for new book files (imported automatically).
+    #[serde(default)]
+    pub watch_folder: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -145,6 +157,8 @@ impl Default for AppSettings {
             library_path: None,
             kindle: KindleSettings::default(),
             max_attachment_bytes: default_max_attachment_bytes(),
+            auto_fetch_metadata: false,
+            watch_folder: None,
         }
     }
 }

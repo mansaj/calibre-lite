@@ -35,6 +35,90 @@ impl HttpClient for MockHttp {
             self.gb.map(str::to_string).map_err(str::to_string)
         }
     }
+
+    fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, String> {
+        Err("no preview bytes in this mock".to_string())
+    }
+}
+
+/// A mock that also serves a tiny PNG for `-M.jpg` preview URLs.
+struct PreviewHttp {
+    ol: &'static str,
+    png: Vec<u8>,
+}
+
+impl HttpClient for PreviewHttp {
+    fn get(&self, url: &str) -> Result<String, String> {
+        if url.contains("openlibrary.org") {
+            Ok(self.ol.to_string())
+        } else {
+            Err("google disabled".to_string())
+        }
+    }
+
+    fn get_bytes(&self, url: &str) -> Result<Vec<u8>, String> {
+        if url.ends_with("-M.jpg") {
+            Ok(self.png.clone())
+        } else {
+            Err("not found".to_string())
+        }
+    }
+}
+
+fn tiny_png() -> Vec<u8> {
+    vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D]
+}
+
+const OL_WITH_COVER: &str = r#"{
+  "docs": [
+    {"title": "Covered Book", "author_name": ["Ada Author"], "first_publish_year": 1921, "cover_i": 12345},
+    {"title": "No Cover Book", "author_name": ["Ada Author"], "first_publish_year": 1950}
+  ]
+}"#;
+
+const GB_WITH_COVER: &str = r#"{
+  "items": [
+    {"volumeInfo": {"title": "Google Covered", "authors": ["Grace Writer"],
+      "imageLinks": {"thumbnail": "http://books.google.com/books/content?id=abc&zoom=1"}}}
+  ]
+}"#;
+
+#[test]
+fn open_library_cover_i_becomes_a_cover_url() {
+    let c = parse_open_library(OL_WITH_COVER);
+    assert_eq!(
+        c[0].cover_url.as_deref(),
+        Some("https://covers.openlibrary.org/b/id/12345-L.jpg")
+    );
+    assert!(c[0].cover_preview.is_none());
+    assert_eq!(c[1].cover_url, None);
+}
+
+#[test]
+fn google_books_thumbnail_is_upgraded_to_https() {
+    let c = parse_google_books(GB_WITH_COVER);
+    assert_eq!(
+        c[0].cover_url.as_deref(),
+        Some("https://books.google.com/books/content?id=abc&zoom=1")
+    );
+}
+
+#[test]
+fn fetch_inlines_a_small_cover_preview_as_a_data_url() {
+    let http = PreviewHttp { ol: OL_WITH_COVER, png: tiny_png() };
+    let found = fetch_candidates(&meta(), &http).unwrap();
+    assert_eq!(found.len(), 2);
+    let preview = found[0].cover_preview.as_deref().expect("preview for covered candidate");
+    assert!(preview.starts_with("data:image/png;base64,"), "got {preview}");
+    assert!(found[1].cover_preview.is_none());
+}
+
+#[test]
+fn a_failed_preview_never_fails_the_fetch() {
+    let http = PreviewHttp { ol: OL_WITH_COVER, png: vec![] };
+    let found = fetch_candidates(&meta(), &http).unwrap();
+    assert_eq!(found.len(), 2);
+    assert!(found[0].cover_preview.is_none());
 }
 
 fn meta() -> BookMeta {

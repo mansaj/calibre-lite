@@ -2,27 +2,35 @@
 
 use crate::error::{CoreError, Result};
 use crate::types::{BookMeta, Candidate};
-use crate::util::percent_encode;
+use crate::util::{self, percent_encode};
+use base64::Engine;
 use serde_json::Value;
+
+/// Small preview images are capped at this size to keep the dialog light.
+const MAX_PREVIEW_BYTES: usize = 200 * 1024;
 
 /// Small HTTP abstraction so tests inject recorded responses.
 pub trait HttpClient {
     fn get(&self, url: &str) -> std::result::Result<String, String>;
+    fn get_bytes(&self, url: &str) -> std::result::Result<Vec<u8>, String>;
 }
-
-/// Real HTTP client backed by `ureq`.
-pub struct UreqClient;
 
 /// Per-request timeout so a stalled bibliographic server cannot hang the UI.
 const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Real HTTP client backed by `ureq`.
+pub struct UreqClient;
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(FETCH_TIMEOUT))
+        .build()
+        .new_agent()
+}
+
 impl HttpClient for UreqClient {
     fn get(&self, url: &str) -> std::result::Result<String, String> {
-        let config = ureq::Agent::config_builder()
-            .timeout_global(Some(FETCH_TIMEOUT))
-            .build();
-        let agent = config.new_agent();
-        let mut response = agent
+        let mut response = agent()
             .get(url)
             .header("User-Agent", "calibre-lite/0.1")
             .call()
@@ -30,6 +38,18 @@ impl HttpClient for UreqClient {
         response
             .body_mut()
             .read_to_string()
+            .map_err(|e| e.to_string())
+    }
+
+    fn get_bytes(&self, url: &str) -> std::result::Result<Vec<u8>, String> {
+        let mut response = agent()
+            .get(url)
+            .header("User-Agent", "calibre-lite/0.1")
+            .call()
+            .map_err(|e| e.to_string())?;
+        response
+            .body_mut()
+            .read_to_vec()
             .map_err(|e| e.to_string())
     }
 }
@@ -53,7 +73,7 @@ pub fn fetch_candidates(meta: &BookMeta, client: &dyn HttpClient) -> Result<Vec<
         Ok(body) => {
             let found = parse_open_library(&body);
             if !found.is_empty() {
-                return Ok(found);
+                return Ok(attach_previews(found, client));
             }
         }
         Err(e) => ol_error = Some(e),
@@ -63,7 +83,7 @@ pub fn fetch_candidates(meta: &BookMeta, client: &dyn HttpClient) -> Result<Vec<
         Ok(body) => {
             let found = parse_google_books(&body);
             if !found.is_empty() {
-                return Ok(found);
+                return Ok(attach_previews(found, client));
             }
             let ol_detail = match ol_error {
                 Some(e) => format!("Open Library failed ({e})"),
@@ -80,6 +100,53 @@ pub fn fetch_candidates(meta: &BookMeta, client: &dyn HttpClient) -> Result<Vec<
     }
 }
 
+/// The small preview URL for a candidate's cover.
+pub fn preview_url(candidate: &Candidate) -> Option<String> {
+    let cover = candidate.cover_url.as_deref()?;
+    if candidate.source == "openlibrary" && cover.ends_with("-L.jpg") {
+        Some(format!("{}-M.jpg", cover.trim_end_matches("-L.jpg")))
+    } else {
+        Some(cover.to_string())
+    }
+}
+
+/// Download each candidate's small cover and inline it as a `data:` URL.
+fn attach_previews(mut candidates: Vec<Candidate>, client: &dyn HttpClient) -> Vec<Candidate> {
+    for candidate in &mut candidates {
+        let Some(url) = preview_url(candidate) else {
+            continue;
+        };
+        let Ok(bytes) = client.get_bytes(&url) else {
+            continue;
+        };
+        if bytes.is_empty() || bytes.len() > MAX_PREVIEW_BYTES {
+            continue;
+        }
+        let Some(ext) = util::image_ext(&bytes) else {
+            continue;
+        };
+        let mime = match ext {
+            "png" => "image/png",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            _ => "image/jpeg",
+        };
+        candidate.cover_preview = Some(format!(
+            "data:{mime};base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&bytes)
+        ));
+    }
+    candidates
+}
+
+fn https_ify(url: &str) -> String {
+    if let Some(rest) = url.strip_prefix("http://") {
+        format!("https://{rest}")
+    } else {
+        url.to_string()
+    }
+}
+
 /// Parse Open Library `/search.json` into candidates.
 pub fn parse_open_library(body: &str) -> Vec<Candidate> {
     let Ok(json) = serde_json::from_str::<Value>(body) else {
@@ -88,11 +155,7 @@ pub fn parse_open_library(body: &str) -> Vec<Candidate> {
     let mut out = Vec::new();
     if let Some(docs) = json.get("docs").and_then(Value::as_array) {
         for doc in docs.iter().take(3) {
-            let title = doc
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
+            let title = doc.get("title").and_then(Value::as_str).unwrap_or("").trim();
             if title.is_empty() {
                 continue;
             }
@@ -106,11 +169,17 @@ pub fn parse_open_library(body: &str) -> Vec<Candidate> {
                 .get("first_publish_year")
                 .and_then(Value::as_i64)
                 .map(|y| y as i32);
+            let cover_url = doc
+                .get("cover_i")
+                .and_then(Value::as_i64)
+                .map(|id| format!("https://covers.openlibrary.org/b/id/{id}-L.jpg"));
             out.push(Candidate {
                 title: title.to_string(),
                 author: author.to_string(),
                 year,
                 source: "openlibrary".to_string(),
+                cover_url,
+                cover_preview: None,
             });
         }
     }
@@ -128,11 +197,7 @@ pub fn parse_google_books(body: &str) -> Vec<Candidate> {
             let Some(info) = item.get("volumeInfo") else {
                 continue;
             };
-            let title = info
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
+            let title = info.get("title").and_then(Value::as_str).unwrap_or("").trim();
             if title.is_empty() {
                 continue;
             }
@@ -147,11 +212,22 @@ pub fn parse_google_books(body: &str) -> Vec<Candidate> {
                 .and_then(Value::as_str)
                 .and_then(|d| d.get(0..4))
                 .and_then(|y| y.parse::<i32>().ok());
+            let cover_url = info
+                .get("imageLinks")
+                .and_then(|links| {
+                    links
+                        .get("thumbnail")
+                        .and_then(Value::as_str)
+                        .or_else(|| links.get("smallThumbnail").and_then(Value::as_str))
+                })
+                .map(https_ify);
             out.push(Candidate {
                 title: title.to_string(),
                 author: author.to_string(),
                 year,
                 source: "googlebooks".to_string(),
+                cover_url,
+                cover_preview: None,
             });
         }
     }

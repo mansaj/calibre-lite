@@ -1,5 +1,7 @@
 //! The library folder: imports, metadata edits, index rebuilds.
 
+use crate::calibre::{self, CalibreEntry, CalibreImportResult};
+use crate::duplicates::{hash_file, DuplicateGroup};
 use crate::error::{CoreError, Result};
 use crate::index::Index;
 use crate::metadata;
@@ -227,6 +229,389 @@ impl Library {
         write_sidecar(&dir, &book.meta, &book.added_at)?;
         self.index.upsert_book(&book)?;
         Ok(book)
+    }
+
+    /// Import every book found in a calibre library folder.
+    ///
+    /// Metadata comes from each book's `metadata.opf` (title, author, series, first
+    /// subject as tag) with the `cover.*` image when present; format files are copied
+    /// into this library, merging into an existing entry with the same title and author.
+    pub fn import_calibre(&mut self, folder: &Path) -> Result<CalibreImportResult> {
+        let entries = calibre::scan(folder)?;
+        let total = entries.len();
+        let mut imported = 0usize;
+        for entry in entries {
+            if self.import_calibre_entry(entry).is_ok() {
+                imported += 1;
+            }
+        }
+        Ok(CalibreImportResult {
+            imported,
+            skipped: total - imported,
+        })
+    }
+
+    fn import_calibre_entry(&mut self, entry: CalibreEntry) -> Result<Book> {
+        let key = util::book_key(&entry.meta);
+        let existing = self
+            .index
+            .list_books()?
+            .into_iter()
+            .find(|b| util::book_key(&b.meta) == key);
+
+        let (id, mut meta, added_at, mut formats, newly_created) = match existing {
+            Some(book) => (book.id, book.meta, book.added_at, book.formats, false),
+            None => {
+                let id = self.allocate_id(&entry.meta);
+                (id, entry.meta.clone(), now_rfc3339(), Vec::new(), true)
+            }
+        };
+        let dir = self.root.join(&id);
+        let result = (|| -> Result<Book> {
+            fs::create_dir_all(&dir)?;
+            for src in &entry.files {
+                let ext = util::ext_of(src);
+                if ext.is_empty() {
+                    continue;
+                }
+                let filename = util::sanitize_filename(&util::file_name_of(src));
+                let dest = dir.join(&filename);
+                if src != &dest {
+                    fs::copy(src, &dest)?;
+                }
+                if let Some(old) = formats.iter().find(|f| f.ext == ext) {
+                    if old.filename != filename {
+                        let _ = fs::remove_file(dir.join(&old.filename));
+                    }
+                }
+                let bytes = fs::metadata(&dest)?.len();
+                formats.retain(|f| f.ext != ext);
+                formats.push(FormatFile {
+                    ext,
+                    filename,
+                    bytes,
+                });
+            }
+            formats.sort_by(|a, b| a.ext.cmp(&b.ext));
+            if formats.is_empty() {
+                return Err(CoreError::Metadata("no book files in calibre folder".to_string()));
+            }
+            if meta.series.is_none() {
+                meta.series = entry.meta.series.clone();
+            }
+            if meta.tag.is_none() {
+                meta.tag = entry.meta.tag.clone();
+            }
+            if let Some(CoverImage { ext, data }) = entry.cover {
+                if meta.cover.is_none() {
+                    let name = format!("cover.{}", util::sanitize_filename(&ext));
+                    fs::write(dir.join(&name), &data)?;
+                    meta.cover = Some(name);
+                }
+            }
+            write_sidecar(&dir, &meta, &added_at)?;
+            let book = Book {
+                id: id.clone(),
+                meta,
+                formats,
+                added_at,
+            };
+            self.index.upsert_book(&book)?;
+            Ok(book)
+        })();
+        if result.is_err() && newly_created {
+            let _ = fs::remove_dir_all(&dir);
+        }
+        result
+    }
+
+    /// Convert the book's EPUB into a MOBI file stored beside it as a new format.
+    pub fn convert_to_kindle(&mut self, id: &str) -> Result<Book> {
+        if !util::is_safe_component(id) {
+            return Err(CoreError::InvalidLibrary("unsafe book id".to_string()));
+        }
+        let mut book = self
+            .index
+            .get_book(id)?
+            .ok_or_else(|| CoreError::InvalidLibrary(format!("no such book: {id}")))?;
+        let epub = book
+            .formats
+            .iter()
+            .find(|f| f.ext == "epub")
+            .cloned()
+            .ok_or_else(|| {
+                CoreError::UnsupportedFormat(
+                    "conversion needs an EPUB format on this book".to_string(),
+                )
+            })?;
+        if !util::is_safe_component(&epub.filename) {
+            return Err(CoreError::InvalidLibrary("unsafe format filename".to_string()));
+        }
+        let dir = self.root.join(&book.id);
+        let src = dir.join(&epub.filename);
+        if !src.is_file() {
+            return Err(CoreError::not_found(&src));
+        }
+        let stem = util::file_stem(&epub.filename);
+        let filename = format!("{stem}.mobi");
+        let dest = dir.join(&filename);
+        crate::convert::convert_epub_to_mobi(&src, &dest)?;
+        let bytes = fs::metadata(&dest)?.len();
+        if let Some(old) = book.formats.iter().find(|f| f.ext == "mobi") {
+            if old.filename != filename && util::is_safe_component(&old.filename) {
+                let _ = fs::remove_file(dir.join(&old.filename));
+            }
+        }
+        book.formats.retain(|f| f.ext != "mobi");
+        book.formats.push(FormatFile {
+            ext: "mobi".to_string(),
+            filename,
+            bytes,
+        });
+        book.formats.sort_by(|a, b| a.ext.cmp(&b.ext));
+        write_sidecar(&dir, &book.meta, &book.added_at)?;
+        self.index.upsert_book(&book)?;
+        Ok(book)
+    }
+
+    /// Store cover bytes as the book's cover, replacing any existing one.
+    ///
+    /// The image type is detected from the bytes; an old cover file of another type is
+    /// removed. Bad input leaves the existing cover untouched.
+    pub fn apply_cover(&mut self, id: &str, bytes: &[u8]) -> Result<Book> {
+        if !util::is_safe_component(id) {
+            return Err(CoreError::InvalidLibrary("unsafe book id".to_string()));
+        }
+        let mut book = self
+            .index
+            .get_book(id)?
+            .ok_or_else(|| CoreError::InvalidLibrary(format!("no such book: {id}")))?;
+        if bytes.is_empty() {
+            return Err(CoreError::Metadata("cover image is empty".to_string()));
+        }
+        if bytes.len() as u64 > 20 * 1024 * 1024 {
+            return Err(CoreError::Metadata("cover image is larger than 20 MB".to_string()));
+        }
+        let ext = util::image_ext(bytes)
+            .ok_or_else(|| CoreError::Metadata("cover data is not a JPEG, PNG, GIF or WebP image".to_string()))?;
+        let dir = self.root.join(&book.id);
+        if !dir.is_dir() {
+            return Err(CoreError::not_found(&dir));
+        }
+        let new_name = format!("cover.{ext}");
+        fs::write(dir.join(&new_name), bytes)?;
+        if let Some(old) = book.meta.cover.clone() {
+            if old != new_name && util::is_safe_component(&old) {
+                let _ = fs::remove_file(dir.join(&old));
+            }
+        }
+        book.meta.cover = Some(new_name);
+        write_sidecar(&dir, &book.meta, &book.added_at)?;
+        self.index.upsert_book(&book)?;
+        Ok(book)
+    }
+
+    /// Group entries that are very likely the same book: identical file bytes, or the
+    /// same normalized title with equal (or missing/overlapping) authors.
+    pub fn find_duplicates(&self) -> Result<Vec<DuplicateGroup>> {
+        let books = self.index.list_books()?;
+        let n = books.len();
+        if n < 2 {
+            return Ok(Vec::new());
+        }
+        let mut parent: Vec<usize> = (0..n).collect();
+        fn find(parent: &mut [usize], mut x: usize) -> usize {
+            while parent[x] != x {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            x
+        }
+        let mut reasons: Vec<&'static str> = vec![""; n];
+
+        let mut hashes: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut titles: std::collections::HashMap<String, Vec<usize>> =
+            std::collections::HashMap::new();
+
+        for (i, book) in books.iter().enumerate() {
+            titles
+                .entry(util::normalize_key(&book.meta.title))
+                .or_default()
+                .push(i);
+            for format in &book.formats {
+                if let Ok(path) = self.checked_file_path(&book.id, &format.filename) {
+                    if let Ok(hash) = hash_file(&path) {
+                        if let Some(&j) = hashes.get(&hash) {
+                            let (a, b) = (find(&mut parent, i), find(&mut parent, j));
+                            if a != b {
+                                parent[a] = b;
+                                reasons[b] = "same file";
+                            }
+                        } else {
+                            hashes.insert(hash, i);
+                        }
+                    }
+                }
+            }
+        }
+
+        let compatible = |a: &Book, b: &Book| {
+            let na = util::normalize_key(&a.meta.author);
+            let nb = util::normalize_key(&b.meta.author);
+            let unknown = |s: &str| s.is_empty() || s == "unknownauthor";
+            na == nb || unknown(&na) || unknown(&nb) || na.contains(&nb) || nb.contains(&na)
+        };
+        for indices in titles.values() {
+            for pair in indices.windows(2) {
+                let (i, j) = (pair[0], pair[1]);
+                if compatible(&books[i], &books[j]) {
+                    let (a, b) = (find(&mut parent, i), find(&mut parent, j));
+                    if a != b {
+                        parent[a] = b;
+                        if reasons[b].is_empty() {
+                            reasons[b] = "same title";
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut groups: std::collections::BTreeMap<usize, Vec<usize>> =
+            std::collections::BTreeMap::new();
+        for i in 0..n {
+            let root = find(&mut parent, i);
+            groups.entry(root).or_default().push(i);
+        }
+        let mut out = Vec::new();
+        for (root, members) in groups {
+            if members.len() < 2 {
+                continue;
+            }
+            let reason = if reasons[find(&mut parent, root)].is_empty() {
+                "same title".to_string()
+            } else {
+                reasons[find(&mut parent, root)].to_string()
+            };
+            out.push(DuplicateGroup {
+                reason,
+                books: members.into_iter().map(|i| books[i].clone()).collect(),
+            });
+        }
+        out.sort_by(|a, b| a.books[0].meta.title.cmp(&b.books[0].meta.title));
+        Ok(out)
+    }
+
+    /// Merge other entries into `keep_id`: missing formats and cover move to the kept
+    /// book, series/tag fill empty fields, and the merged entries go to the library trash.
+    pub fn merge_books(&mut self, keep_id: &str, merge_ids: &[String]) -> Result<Book> {
+        if !util::is_safe_component(keep_id) {
+            return Err(CoreError::InvalidLibrary("unsafe book id".to_string()));
+        }
+        let mut keep = self
+            .index
+            .get_book(keep_id)?
+            .ok_or_else(|| CoreError::InvalidLibrary(format!("no such book: {keep_id}")))?;
+        if merge_ids.is_empty() {
+            return Err(CoreError::InvalidLibrary("no books to merge".to_string()));
+        }
+        for id in merge_ids {
+            if id == keep_id {
+                return Err(CoreError::InvalidLibrary("cannot merge a book into itself".to_string()));
+            }
+            if !util::is_safe_component(id) {
+                return Err(CoreError::InvalidLibrary("unsafe book id".to_string()));
+            }
+            if self.index.get_book(id)?.is_none() {
+                return Err(CoreError::InvalidLibrary(format!("no such book: {id}")));
+            }
+        }
+
+        let keep_dir = self.root.join(keep_id);
+        let mut remaining: Vec<String> = Vec::new();
+        for id in merge_ids {
+            if remaining.contains(id) {
+                continue;
+            }
+            remaining.push(id.clone());
+            let other = match self.index.get_book(id)? {
+                Some(b) => b,
+                None => continue,
+            };
+            let other_dir = self.root.join(id);
+
+            for format in &other.formats {
+                if keep.formats.iter().any(|f| f.ext == format.ext) {
+                    continue;
+                }
+                if !util::is_safe_component(&format.filename) {
+                    continue;
+                }
+                let src = other_dir.join(&format.filename);
+                if !src.is_file() {
+                    continue;
+                }
+                let filename = if keep_dir.join(&format.filename).exists() {
+                    format!("{}-{}", id, format.filename)
+                } else {
+                    format.filename.clone()
+                };
+                fs::copy(&src, keep_dir.join(&filename))?;
+                let bytes = fs::metadata(keep_dir.join(&filename))?.len();
+                keep.formats.push(FormatFile {
+                    ext: format.ext.clone(),
+                    filename,
+                    bytes,
+                });
+            }
+            if keep.meta.cover.is_none() {
+                if let Some(cover) = other.meta.cover.clone() {
+                    if util::is_safe_component(&cover) && other_dir.join(&cover).is_file() {
+                        let target = if keep_dir.join(&cover).exists() {
+                            format!("merged-{}", cover)
+                        } else {
+                            cover.clone()
+                        };
+                        fs::copy(other_dir.join(&cover), keep_dir.join(&target))?;
+                        keep.meta.cover = Some(target);
+                    }
+                }
+            }
+            if keep.meta.series.is_none() {
+                keep.meta.series = other.meta.series.clone();
+            }
+            if keep.meta.tag.is_none() {
+                keep.meta.tag = other.meta.tag.clone();
+            }
+
+            self.trash_dir(&other_dir, id)?;
+            self.index.delete_book(id)?;
+        }
+        keep.formats.sort_by(|a, b| a.ext.cmp(&b.ext));
+
+        write_sidecar(&keep_dir, &keep.meta, &keep.added_at)?;
+        self.index.upsert_book(&keep)?;
+        Ok(keep)
+    }
+
+    /// Move a directory into the hidden library trash.
+    fn trash_dir(&self, dir: &Path, id: &str) -> Result<()> {
+        if !dir.is_dir() {
+            return Ok(());
+        }
+        let trash = self.root.join(META_DIR).join("trash");
+        fs::create_dir_all(&trash)?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let mut target = trash.join(format!("{id}-{stamp}"));
+        let mut n = 2;
+        while target.exists() {
+            target = trash.join(format!("{id}-{stamp}-{n}"));
+            n += 1;
+        }
+        fs::rename(dir, &target)?;
+        Ok(())
     }
 
     /// Move a book's folder into the library's hidden trash and drop its index row.
