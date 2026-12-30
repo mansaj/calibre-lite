@@ -12,6 +12,12 @@ What it does, and nothing else:
   cover and metadata).
 - **Search** by title and author; **double-click** a book to open it in the OS default reader
   app.
+- **Select** books (click, Cmd/Ctrl-click, Select all visible), **bulk-edit** series and tag
+  (Keep / Set / Clear) across the selection, and **remove** books — their folders move to
+  `.calibre-lite/trash/` inside the library for recovery.
+- **Sort** by title, author, recently added or series; **filter** by format and tag chips
+  (combined with search); a **details panel** shows metadata, each format with its size, and
+  the primary file path.
 - **Edit** title, author, series and a tag; **Fetch metadata** from Open Library with a
   Google Books fallback.
 - **Send to Kindle** over your own SMTP account: EPUB, PDF, DOCX and TXT only, with the
@@ -98,6 +104,13 @@ docs/plans/       the product and implementation plan behind this release
 7. Send to Kindle with a real Kindle address and SMTP app password: the book arrives; a wrong
    password shows "SMTP authentication failed" without credentials.
 8. Import a `.mobi`: Send to Kindle refuses it immediately with the accepted-formats message.
+9. Cmd/Ctrl-click two books: the toolbar shows "2 selected" and the per-card Send to Kindle
+   buttons disable; clicking a single book shows its details panel with formats and path.
+10. Filter with a format chip and a tag chip, combine with search; clear the filters.
+11. Select two books → Edit → set tag "sci-fi" and Clear series → both update and the change
+    survives a restart.
+12. Select a book → Remove → confirm: the card disappears and its folder is under
+    `.calibre-lite/trash/` in the library folder.
 
 ## Known limits
 
@@ -105,6 +118,8 @@ docs/plans/       the product and implementation plan behind this release
 - No format conversion: files are stored and sent as-is. Amazon's Send to Kindle accepts
   EPUB, PDF, DOCX and TXT directly.
 - Unsigned installers.
+- Removed books stay in `<library>/.calibre-lite/trash/<id>-<time>/` until you delete them by
+  hand; there is no empty-trash button yet.
 - Linux ships `.deb` and `.rpm` only. Tauri's AppImage bundler copies WebKitGTK into the
   image, which produced a 106 MB file and would duplicate the system browser engine; that
   is outside this app's size budget.

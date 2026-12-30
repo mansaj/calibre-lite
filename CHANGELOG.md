@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.0 — 2026-12-29
+
+Library essentials.
+
+- **Selection**: click selects a book, Cmd/Ctrl+click toggles, **Select all** picks the visible
+  (filtered) books, Esc/Clear clears; the toolbar shows the selected count and single-book
+  actions are disabled while more than one book is selected.
+- **Bulk edit**: series and tag for every selected book, each Keep / Set to value / Clear.
+  Title and author stay single-book edits.
+- **Remove books**: confirmation dialog; folders move to `<library>/.calibre-lite/trash/`
+  (recoverable by hand) and the index rebuild never resurrects them.
+- **Sort**: Title, Author, Recently added, Series with ascending/descending; books without a
+  series sort last in both directions.
+- **Filter**: format and tag chips that combine with each other and with search; an empty
+  result shows a Clear filters button.
+- **Details panel**: metadata, each format with size, the primary file path, and the book
+  actions.
+- Tests: 71 Rust, 69 Vitest, all offline.
+
 ## 0.1.0 — 2026-12-29
 
 First release: a three-OS e-book library manager with one-action Send to Kindle.
