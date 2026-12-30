@@ -9,12 +9,13 @@ use crate::error::{CoreError, Result};
 use crate::metadata;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Seek, Write};
+use std::io::{Read, Seek};
 use std::path::Path;
 use zip::ZipArchive;
 
 const RECORD_SIZE: usize = 4096;
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+const MAX_XML_BYTES: u64 = 4 * 1024 * 1024;
 
 const ALLOWED: [&str; 26] = [
     "p",
@@ -227,18 +228,28 @@ fn parse_opf(xml: &str) -> (Vec<String>, HashMap<String, ManifestItem>) {
 }
 
 fn read_zip_text<R: Read + Seek>(zip: &mut ZipArchive<R>, path: &str) -> Result<String> {
-    let mut file = zip
+    let file = zip
         .by_name(path)
         .map_err(|_| CoreError::Metadata(format!("EPUB entry not found: {path}")))?;
     let mut buf = Vec::new();
-    file.read_to_end(&mut buf)?;
+    file.take(MAX_XML_BYTES + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > MAX_XML_BYTES {
+        return Err(CoreError::Metadata(format!(
+            "EPUB entry is too large: {path}"
+        )));
+    }
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
 fn read_zip_bytes<R: Read + Seek>(zip: &mut ZipArchive<R>, path: &str) -> Option<Vec<u8>> {
-    let mut file = zip.by_name(path).ok()?;
+    let file = zip.by_name(path).ok()?;
     let mut buf = Vec::new();
-    file.read_to_end(&mut buf).ok()?;
+    file.take(MAX_IMAGE_BYTES as u64 + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.is_empty() || buf.len() > MAX_IMAGE_BYTES {
+        return None;
+    }
     Some(buf)
 }
 
@@ -585,10 +596,4 @@ fn assemble_pdb(name: &str, records: &[Vec<u8>]) -> Vec<u8> {
         out.extend_from_slice(rec);
     }
     out
-}
-
-/// Convenience: is `path` a supported EPUB-in, MOBI-out pair already? Used by tests.
-#[allow(dead_code)]
-pub(crate) fn write_all<W: Write>(mut w: W, bytes: &[u8]) -> std::io::Result<()> {
-    w.write_all(bytes)
 }

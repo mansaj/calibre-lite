@@ -32,13 +32,15 @@ pub struct CalibreImportResult {
 /// Scan a calibre library folder and return one entry per book folder.
 ///
 /// Author folders are walked up to three levels; a folder counts as a book when it
-/// holds at least one book file. Hidden folders and `.calibre-lite` are skipped.
+/// holds at least one book file. Hidden folders, hidden files, and `.calibre-lite`
+/// are skipped. Loose book files at the library root are ignored so one stray
+/// download cannot hide the rest of the library.
 pub fn scan(root: &Path) -> Result<Vec<CalibreEntry>> {
     if !root.is_dir() {
         return Err(CoreError::not_found(root));
     }
     let mut entries = Vec::new();
-    walk(root, 3, &mut entries)?;
+    walk(root, 3, true, &mut entries)?;
     entries.sort_by(|a, b| {
         a.meta
             .title
@@ -54,7 +56,7 @@ pub fn scan(root: &Path) -> Result<Vec<CalibreEntry>> {
     Ok(entries)
 }
 
-fn walk(dir: &Path, depth: u8, out: &mut Vec<CalibreEntry>) -> Result<()> {
+fn walk(dir: &Path, depth: u8, is_root: bool, out: &mut Vec<CalibreEntry>) -> Result<()> {
     if depth == 0 {
         return Ok(());
     }
@@ -63,14 +65,15 @@ fn walk(dir: &Path, depth: u8, out: &mut Vec<CalibreEntry>) -> Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
+        let hidden = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with('.'));
+        if hidden {
+            continue;
+        }
         if path.is_dir() {
-            let hidden = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with('.'));
-            if !hidden {
-                subdirs.push(path);
-            }
+            subdirs.push(path);
         } else if path.is_file() {
             files.push(path);
         }
@@ -82,19 +85,19 @@ fn walk(dir: &Path, depth: u8, out: &mut Vec<CalibreEntry>) -> Result<()> {
         .cloned()
         .collect();
 
-    if !book_files.is_empty() {
-        if let Ok(entry) = build_entry(dir, &book_files, &files) {
+    if !is_root && !book_files.is_empty() {
+        if let Ok(entry) = build_entry(dir, &book_files) {
             out.push(entry);
         }
         return Ok(()); // a book folder: do not descend into it
     }
     for sub in subdirs {
-        walk(&sub, depth - 1, out)?;
+        walk(&sub, depth - 1, false, out)?;
     }
     Ok(())
 }
 
-fn build_entry(dir: &Path, book_files: &[PathBuf], all_files: &[PathBuf]) -> Result<CalibreEntry> {
+fn build_entry(dir: &Path, book_files: &[PathBuf]) -> Result<CalibreEntry> {
     let opf_path = dir.join("metadata.opf");
     let mut meta = fs::read_to_string(&opf_path)
         .ok()
@@ -139,9 +142,6 @@ fn build_entry(dir: &Path, book_files: &[PathBuf], all_files: &[PathBuf]) -> Res
             }
         }
     }
-    // Ignore stray non-book files; all_files is kept for future formats.
-    let _ = all_files;
-
     Ok(CalibreEntry {
         meta,
         cover,

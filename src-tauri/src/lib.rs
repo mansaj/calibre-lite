@@ -25,8 +25,12 @@ fn library_path(state: Svc<'_>) -> Result<Option<String>, String> {
 
 /// Open or create a library at `path`, remember it and return its books.
 #[tauri::command]
-fn set_library(state: Svc<'_>, path: String) -> Result<Vec<Book>, String> {
-    state.set_library(&path).map_err(err)
+async fn set_library(state: Svc<'_>, path: String) -> Result<Vec<Book>, String> {
+    let svc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || svc.set_library(&path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err)
 }
 
 /// List all books in the open library.
@@ -214,8 +218,12 @@ async fn fetch_metadata(state: Svc<'_>, id: String) -> Result<Vec<Candidate>, St
 
 /// `data:` URL of a book's cover, when present.
 #[tauri::command]
-fn cover_data_url(state: Svc<'_>, id: String) -> Result<Option<String>, String> {
-    state.cover_data_url(&id).map_err(err)
+async fn cover_data_url(state: Svc<'_>, id: String) -> Result<Option<String>, String> {
+    let svc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || svc.cover_data_url(&id))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err)
 }
 
 /// Kindle delivery settings as the UI needs them.
@@ -290,6 +298,14 @@ pub fn run() {
             let handle = app.handle().clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(std::time::Duration::from_secs(5));
+                if svc
+                    .get_settings()
+                    .ok()
+                    .and_then(|s| s.watch_folder)
+                    .is_none()
+                {
+                    continue;
+                }
                 if let Ok(Some(books)) = svc.watch_poll() {
                     use tauri::Emitter;
                     let _ = handle.emit("library-changed", books);

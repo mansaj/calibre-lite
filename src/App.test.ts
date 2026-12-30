@@ -25,7 +25,6 @@ vi.mock("./lib/api", () => ({
   importCalibre: vi.fn(),
   findDuplicates: vi.fn(),
   mergeBooks: vi.fn(),
-  listKindleDevices: vi.fn(),
   sendToKindleUsb: vi.fn(),
   convertToKindle: vi.fn(),
   fetchMetadata: vi.fn(),
@@ -556,6 +555,22 @@ describe("v0.3 features", () => {
       expect(within(sheet).getByRole("alert").textContent).toContain("No books were found"),
     );
     expect(screen.queryByTestId("book-card")).toBeNull();
+  });
+
+  it("builds a sibling destination from a Windows calibre path", async () => {
+    vi.mocked(api.getLibraryPath).mockResolvedValue(null);
+    vi.mocked(dialog.pickDirectory).mockResolvedValueOnce(
+      "C:\\Users\\reader\\Calibre Library",
+    );
+    render(App);
+    await waitFor(() => expect(screen.getByTestId("setup")).toBeTruthy());
+    await fireEvent.click(screen.getByTestId("path-calibre"));
+    const sheet = await waitFor(() =>
+      screen.getByRole("dialog", { name: "Import from Calibre" }),
+    );
+    expect(
+      (within(sheet).getByLabelText("New library folder") as HTMLInputElement).value,
+    ).toBe("C:\\Users\\reader\\Calibre Lite Library");
   });
 
   it("does nothing when the calibre folder pick is cancelled", async () => {

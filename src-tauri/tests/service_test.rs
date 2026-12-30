@@ -696,6 +696,61 @@ fn watch_folder_imports_new_files_and_rejects_library_overlap() {
 }
 
 #[test]
+fn watch_folder_skips_appledouble_sidecars() {
+    let h = harness();
+    let library = h.tmp.path().join("library");
+    h.service.set_library(library.to_str().unwrap()).unwrap();
+    let watched = h.tmp.path().join("inbox");
+    std::fs::create_dir_all(&watched).unwrap();
+    std::fs::copy(fixture("sample.epub"), watched.join("sample.epub")).unwrap();
+    std::fs::write(watched.join("._sample.epub"), b"AppleDouble").unwrap();
+    let books = h
+        .service
+        .set_watch_folder(Some(watched.to_string_lossy().into_owned()))
+        .unwrap();
+    assert_eq!(books.len(), 1);
+    assert_eq!(books[0].meta.title, "The Sample Book");
+}
+
+#[test]
+fn watch_folder_restart_does_not_reimport_edited_books() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let config = tmp.path().join("config");
+    let library = tmp.path().join("library");
+    let watched = tmp.path().join("inbox");
+    std::fs::create_dir_all(&watched).unwrap();
+    std::fs::copy(fixture("sample.txt"), watched.join("sample.txt")).unwrap();
+
+    let service = Service::open(&config).unwrap();
+    service.set_library(library.to_str().unwrap()).unwrap();
+    let books = service
+        .set_watch_folder(Some(watched.to_string_lossy().into_owned()))
+        .unwrap();
+    assert_eq!(books.len(), 1);
+    service
+        .update_book(
+            &books[0].id,
+            MetaPatch {
+                title: Some("User Edited Title".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    drop(service);
+
+    let service = Service::open(&config).unwrap();
+    assert!(service.watch_poll().unwrap().is_none());
+    let books = service.list_books().unwrap();
+    assert_eq!(books.len(), 1);
+    assert_eq!(books[0].meta.title, "User Edited Title");
+
+    // A file dropped while the app was closed is imported on the next poll.
+    std::fs::copy(fixture("sample.docx"), watched.join("sample.docx")).unwrap();
+    let polled = service.watch_poll().unwrap().expect("new book imported");
+    assert_eq!(polled.len(), 2);
+}
+
+#[test]
 fn convert_to_kindle_attaches_a_mobi_format() {
     let h = harness();
     let library = h.tmp.path().join("library");
@@ -743,6 +798,7 @@ fn import_calibre_rejects_empty_folders_and_destinations_inside_the_source() {
         .unwrap_err();
     assert!(matches!(err, CoreError::Metadata(_)));
     assert_eq!(h.service.library_path().unwrap(), None);
+    assert!(!dest.exists());
 
     // Destination inside the calibre folder is refused.
     let real = h.tmp.path().join("real-calibre");

@@ -8,7 +8,6 @@ import type {
   Candidate,
   DuplicateGroup,
   ImportOutcome,
-  KindleDevice,
   KindleSettings,
   KindleSettingsView,
   MetaPatch,
@@ -50,8 +49,6 @@ export const setWatchFolder = (folder: string | null) =>
 export const findDuplicates = () => invoke<DuplicateGroup[]>("find_duplicates");
 export const mergeBooks = (keepId: string, mergeIds: string[]) =>
   invoke<Book>("merge_books", { keepId, mergeIds });
-export const listKindleDevices = () =>
-  invoke<KindleDevice[]>("list_kindle_devices");
 export const sendToKindleUsb = (id: string, ext: string) =>
   invoke<string>("send_to_kindle_usb", { id, ext });
 export const convertToKindle = (id: string) =>

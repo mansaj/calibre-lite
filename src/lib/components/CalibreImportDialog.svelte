@@ -63,7 +63,7 @@
     </p>
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     <div class="actions">
-      <button onclick={onclose}>Cancel</button>
+      <button disabled={busy} onclick={onclose}>Cancel</button>
       <button class="primary" disabled={!ready} onclick={run}>
         {busy ? "Importing…" : "Import"}
       </button>

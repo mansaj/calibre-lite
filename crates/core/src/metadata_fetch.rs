@@ -5,15 +5,19 @@ use crate::types::{BookMeta, Candidate};
 use crate::util::{self, percent_encode};
 use base64::Engine;
 use serde_json::Value;
+use std::io::Read;
 
 /// Small preview images are capped at this size to keep the dialog light.
 const MAX_PREVIEW_BYTES: usize = 200 * 1024;
 
 /// Small HTTP abstraction so tests inject recorded responses.
-pub trait HttpClient {
+pub trait HttpClient: Sync {
     fn get(&self, url: &str) -> std::result::Result<String, String>;
     fn get_bytes(&self, url: &str) -> std::result::Result<Vec<u8>, String>;
 }
+
+/// Cover downloads are capped at the same 20 MB limit `apply_cover` enforces.
+const MAX_COVER_BYTES: u64 = 20 * 1024 * 1024;
 
 /// Per-request timeout so a stalled bibliographic server cannot hang the UI.
 const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -47,7 +51,17 @@ impl HttpClient for UreqClient {
             .header("User-Agent", "calibre-lite/0.1")
             .call()
             .map_err(|e| e.to_string())?;
-        response.body_mut().read_to_vec().map_err(|e| e.to_string())
+        let mut buf = Vec::new();
+        response
+            .body_mut()
+            .as_reader()
+            .take(MAX_COVER_BYTES + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| e.to_string())?;
+        if buf.len() as u64 > MAX_COVER_BYTES {
+            return Err("cover image is larger than 20 MB".to_string());
+        }
+        Ok(buf)
     }
 }
 
@@ -107,31 +121,52 @@ pub fn preview_url(candidate: &Candidate) -> Option<String> {
     }
 }
 
+fn preview_data_url(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() || bytes.len() > MAX_PREVIEW_BYTES {
+        return None;
+    }
+    let ext = util::image_ext(bytes)?;
+    let mime = match ext {
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => "image/jpeg",
+    };
+    Some(format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
+}
+
 /// Download each candidate's small cover and inline it as a `data:` URL.
 fn attach_previews(mut candidates: Vec<Candidate>, client: &dyn HttpClient) -> Vec<Candidate> {
-    for candidate in &mut candidates {
-        let Some(url) = preview_url(candidate) else {
-            continue;
-        };
-        let Ok(bytes) = client.get_bytes(&url) else {
-            continue;
-        };
-        if bytes.is_empty() || bytes.len() > MAX_PREVIEW_BYTES {
-            continue;
+    let jobs: Vec<(usize, String)> = candidates
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| preview_url(c).map(|url| (i, url)))
+        .collect();
+    let results: Vec<(usize, Option<String>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = jobs
+            .into_iter()
+            .map(|(i, url)| {
+                scope.spawn(move || {
+                    let preview = client
+                        .get_bytes(&url)
+                        .ok()
+                        .and_then(|b| preview_data_url(&b));
+                    (i, preview)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("preview download thread"))
+            .collect()
+    });
+    for (i, preview) in results {
+        if preview.is_some() {
+            candidates[i].cover_preview = preview;
         }
-        let Some(ext) = util::image_ext(&bytes) else {
-            continue;
-        };
-        let mime = match ext {
-            "png" => "image/png",
-            "gif" => "image/gif",
-            "webp" => "image/webp",
-            _ => "image/jpeg",
-        };
-        candidate.cover_preview = Some(format!(
-            "data:{mime};base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(&bytes)
-        ));
     }
     candidates
 }

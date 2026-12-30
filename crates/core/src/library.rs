@@ -8,6 +8,7 @@ use crate::metadata;
 use crate::time::{format_unix_secs, now_rfc3339};
 use crate::types::{Book, BookMeta, CoverImage, FormatFile, MetaPatch, Sidecar};
 use crate::util;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -88,14 +89,23 @@ impl Library {
 
     /// Import files into the library, grouping matching title+author under one entry.
     pub fn import_files(&mut self, paths: &[PathBuf]) -> Result<Vec<Book>> {
+        let mut by_key = self.books_by_key()?;
         let mut out = Vec::new();
         for path in paths {
-            out.push(self.import_one(path)?);
+            out.push(self.import_one(path, &mut by_key)?);
         }
         Ok(out)
     }
 
-    fn import_one(&mut self, path: &Path) -> Result<Book> {
+    fn books_by_key(&self) -> Result<HashMap<String, Book>> {
+        Ok(self
+            .list_books()?
+            .into_iter()
+            .map(|b| (util::book_key(&b.meta), b))
+            .collect())
+    }
+
+    fn import_one(&mut self, path: &Path, by_key: &mut HashMap<String, Book>) -> Result<Book> {
         if !path.is_file() {
             return Err(CoreError::not_found(path));
         }
@@ -107,11 +117,7 @@ impl Library {
 
         // Existing book with the same normalized title+author?
         let key = util::book_key(&extracted.meta);
-        let existing = self
-            .index
-            .list_books()?
-            .into_iter()
-            .find(|b| util::book_key(&b.meta) == key);
+        let existing = by_key.get(&key).cloned();
 
         let (id, mut meta, added_at, mut formats, newly_created) = match existing {
             Some(book) => (book.id, book.meta, book.added_at, book.formats, false),
@@ -170,7 +176,10 @@ impl Library {
         })();
 
         match result {
-            Ok(book) => Ok(book),
+            Ok(book) => {
+                by_key.insert(util::book_key(&book.meta), book.clone());
+                Ok(book)
+            }
             Err(e) => {
                 if newly_created {
                     let _ = fs::remove_dir_all(&dir);
@@ -240,8 +249,9 @@ impl Library {
         let entries = calibre::scan(folder)?;
         let total = entries.len();
         let mut imported = 0usize;
+        let mut by_key = self.books_by_key()?;
         for entry in entries {
-            if self.import_calibre_entry(entry).is_ok() {
+            if self.import_calibre_entry(entry, &mut by_key).is_ok() {
                 imported += 1;
             }
         }
@@ -251,13 +261,13 @@ impl Library {
         })
     }
 
-    fn import_calibre_entry(&mut self, entry: CalibreEntry) -> Result<Book> {
+    fn import_calibre_entry(
+        &mut self,
+        entry: CalibreEntry,
+        by_key: &mut HashMap<String, Book>,
+    ) -> Result<Book> {
         let key = util::book_key(&entry.meta);
-        let existing = self
-            .index
-            .list_books()?
-            .into_iter()
-            .find(|b| util::book_key(&b.meta) == key);
+        let existing = by_key.get(&key).cloned();
 
         let (id, mut meta, added_at, mut formats, newly_created) = match existing {
             Some(book) => (book.id, book.meta, book.added_at, book.formats, false),
@@ -323,6 +333,9 @@ impl Library {
         })();
         if result.is_err() && newly_created {
             let _ = fs::remove_dir_all(&dir);
+        }
+        if let Ok(book) = &result {
+            by_key.insert(util::book_key(&book.meta), book.clone());
         }
         result
     }
@@ -419,7 +432,7 @@ impl Library {
     }
 
     /// Group entries that are very likely the same book: identical file bytes, or the
-    /// same normalized title with equal (or missing/overlapping) authors.
+    /// same normalized title with equal or unknown authors.
     pub fn find_duplicates(&self) -> Result<Vec<DuplicateGroup>> {
         let books = self.index.list_books()?;
         let n = books.len();
@@ -436,9 +449,9 @@ impl Library {
         }
         let mut reasons: Vec<&'static str> = vec![""; n];
 
-        let mut hashes: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-        let mut titles: std::collections::HashMap<String, Vec<usize>> =
-            std::collections::HashMap::new();
+        let mut hashes: HashMap<String, usize> = HashMap::new();
+        let mut titles: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_size: HashMap<u64, Vec<(usize, PathBuf)>> = HashMap::new();
 
         for (i, book) in books.iter().enumerate() {
             titles
@@ -447,16 +460,24 @@ impl Library {
                 .push(i);
             for format in &book.formats {
                 if let Ok(path) = self.checked_file_path(&book.id, &format.filename) {
-                    if let Ok(hash) = hash_file(&path) {
-                        if let Some(&j) = hashes.get(&hash) {
-                            let (a, b) = (find(&mut parent, i), find(&mut parent, j));
-                            if a != b {
-                                parent[a] = b;
-                                reasons[b] = "same file";
-                            }
-                        } else {
-                            hashes.insert(hash, i);
+                    by_size.entry(format.bytes).or_default().push((i, path));
+                }
+            }
+        }
+        for files in by_size.into_values() {
+            if files.len() < 2 {
+                continue;
+            }
+            for (i, path) in files {
+                if let Ok(hash) = hash_file(&path) {
+                    if let Some(&j) = hashes.get(&hash) {
+                        let (a, b) = (find(&mut parent, i), find(&mut parent, j));
+                        if a != b {
+                            parent[a] = b;
+                            reasons[b] = "same file";
                         }
+                    } else {
+                        hashes.insert(hash, i);
                     }
                 }
             }
@@ -466,17 +487,19 @@ impl Library {
             let na = util::normalize_key(&a.meta.author);
             let nb = util::normalize_key(&b.meta.author);
             let unknown = |s: &str| s.is_empty() || s == "unknownauthor";
-            na == nb || unknown(&na) || unknown(&nb) || na.contains(&nb) || nb.contains(&na)
+            na == nb || unknown(&na) || unknown(&nb)
         };
         for indices in titles.values() {
-            for pair in indices.windows(2) {
-                let (i, j) = (pair[0], pair[1]);
-                if compatible(&books[i], &books[j]) {
-                    let (a, b) = (find(&mut parent, i), find(&mut parent, j));
-                    if a != b {
-                        parent[a] = b;
-                        if reasons[b].is_empty() {
-                            reasons[b] = "same title";
+            for a in 0..indices.len() {
+                for b in (a + 1)..indices.len() {
+                    let (i, j) = (indices[a], indices[b]);
+                    if compatible(&books[i], &books[j]) {
+                        let (x, y) = (find(&mut parent, i), find(&mut parent, j));
+                        if x != y {
+                            parent[x] = y;
+                            if reasons[y].is_empty() {
+                                reasons[y] = "same title";
+                            }
                         }
                     }
                 }
@@ -741,7 +764,7 @@ impl Library {
             let Some(fname) = p.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
                 continue;
             };
-            if fname == SIDECAR_FILE || !util::is_safe_component(&fname) {
+            if fname == SIDECAR_FILE || fname.starts_with('.') || !util::is_safe_component(&fname) {
                 continue;
             }
             if util::is_cover_filename(&fname) {

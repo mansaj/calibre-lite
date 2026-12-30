@@ -110,7 +110,8 @@
       libraryPath = await api.getLibraryPath();
       if (libraryPath) {
         replaceBooks(await api.listBooks());
-        await loadCovers();
+        loading = false;
+        void loadCovers();
       }
     } catch (e) {
       error = `Could not load the library: ${String(e)}`;
@@ -120,18 +121,29 @@
   }
 
   async function loadCovers() {
-    for (const book of books) {
-      if (book.meta.cover && !covers[book.id]) {
+    const pending = books.filter((book) => book.meta.cover && !covers[book.id]);
+    if (pending.length === 0) {
+      return;
+    }
+    const next = { ...covers };
+    let i = 0;
+    async function worker() {
+      while (i < pending.length) {
+        const book = pending[i++];
         try {
           const url = await api.coverDataUrl(book.id);
           if (url) {
-            covers = { ...covers, [book.id]: url };
+            next[book.id] = url;
           }
         } catch {
           // A missing cover is not worth an error banner; the placeholder stands in.
         }
       }
     }
+    await Promise.all(
+      Array.from({ length: Math.min(6, pending.length) }, () => worker()),
+    );
+    covers = next;
   }
 
   async function refreshBooks() {
@@ -161,10 +173,11 @@
 
   // Default new library next to the chosen calibre folder, e.g. ~/Calibre Lite Library.
   function defaultCalibreDestination(source: string): string {
-    const trimmed = source.replace(/\/+$/, "");
-    const idx = trimmed.lastIndexOf("/");
-    const parent = idx > 0 ? trimmed.slice(0, idx) : trimmed;
-    return `${parent}/Calibre Lite Library`;
+    const trimmed = source.replace(/[\\/]+$/, "");
+    const idx = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+    const parent = idx >= 0 ? trimmed.slice(0, idx) || trimmed.slice(0, idx + 1) : trimmed;
+    const sep = source.includes("\\") ? "\\" : "/";
+    return `${parent}${sep}Calibre Lite Library`;
   }
 
   async function importFromCalibre() {

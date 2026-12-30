@@ -1,5 +1,6 @@
 //! USB-attached Kindle detection and file copy into its `documents` folder.
 
+use crate::duplicates::hash_file;
 use crate::error::{CoreError, Result};
 use crate::util;
 use std::fs;
@@ -129,10 +130,8 @@ pub fn send_file_to_kindle(device: &KindleDevice, src: &Path, ext: &str) -> Resu
     }
     let name = util::file_name_of(src);
     let dest = documents.join(&name);
-    let src_len = fs::metadata(src)?.len();
     if dest.exists() {
-        let existing = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
-        if existing == src_len {
+        if hash_file(src)? == hash_file(&dest)? {
             return Ok(dest.to_string_lossy().into_owned());
         }
         return Err(CoreError::InvalidLibrary(format!(

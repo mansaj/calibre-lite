@@ -165,6 +165,19 @@ fn import_calibre_reads_opf_cover_and_files_and_merges_on_repeat() {
 }
 
 #[test]
+fn calibre_scan_ignores_a_stray_book_file_at_the_library_root() {
+    let tmp = TempDir::new().unwrap();
+    let calibre_root = tmp.path().join("calibre");
+    make_calibre_library(&calibre_root);
+    fs::copy(fixture("sample.epub"), calibre_root.join("stray.epub")).unwrap();
+    fs::write(calibre_root.join("._stray.epub"), b"AppleDouble").unwrap();
+    let mut lib = open_lib(&tmp);
+    let result = lib.import_calibre(&calibre_root).unwrap();
+    assert_eq!(result.imported, 2);
+    assert_eq!(lib.list_books().unwrap().len(), 2);
+}
+
+#[test]
 fn find_duplicates_by_title_and_by_file_then_merge() {
     let tmp = TempDir::new().unwrap();
     let mut lib = open_lib(&tmp);
@@ -263,6 +276,62 @@ fn find_duplicates_by_identical_file_bytes() {
 }
 
 #[test]
+fn find_duplicates_requires_equal_or_unknown_authors() {
+    let tmp = TempDir::new().unwrap();
+    let mut lib = open_lib(&tmp);
+    for (file, author, body) in [
+        ("a.txt", "A", "aaa"),
+        ("aaron.txt", "Aaron", "bbb"),
+        ("ann.txt", "Ann", "ccc"),
+        ("ann2.txt", "Ann", "ddd"),
+    ] {
+        let path = tmp.path().join(file);
+        fs::write(&path, body).unwrap();
+        lib.import_files(&[path]).unwrap();
+        let book = lib
+            .list_books()
+            .unwrap()
+            .into_iter()
+            .find(|b| b.formats.iter().any(|f| f.filename == file))
+            .unwrap();
+        lib.update_meta(
+            &book.id,
+            MetaPatch {
+                title: Some("Same Title".into()),
+                author: Some(author.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    let groups = lib.find_duplicates().unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].books.len(), 2);
+    assert!(groups[0].books.iter().all(|b| b.meta.author == "Ann"));
+
+    // Unknown author still matches a titled duplicate.
+    let unknown = tmp.path().join("unknown.txt");
+    fs::write(&unknown, "eee").unwrap();
+    lib.import_files(&[unknown]).unwrap();
+    let book = lib
+        .list_books()
+        .unwrap()
+        .into_iter()
+        .find(|b| b.formats.iter().any(|f| f.filename == "unknown.txt"))
+        .unwrap();
+    lib.update_meta(
+        &book.id,
+        MetaPatch {
+            title: Some("Same Title".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let groups = lib.find_duplicates().unwrap();
+    assert!(groups.iter().any(|g| g.books.len() >= 3));
+}
+
+#[test]
 fn kindle_volume_detection_and_usb_copy() {
     let tmp = TempDir::new().unwrap();
     let kindle = tmp.path().join("Kindle");
@@ -302,6 +371,14 @@ fn kindle_volume_detection_and_usb_copy() {
         send_file_to_kindle(&device, &other_src, "epub").unwrap_err(),
         CoreError::InvalidLibrary(_)
     ));
+    let original = fs::read(&src).unwrap();
+    let same_name = src2.join("sample.epub");
+    fs::write(&same_name, vec![b'Y'; original.len()]).unwrap();
+    assert!(matches!(
+        send_file_to_kindle(&device, &same_name, "epub").unwrap_err(),
+        CoreError::InvalidLibrary(_)
+    ));
+    assert_eq!(fs::read(&dest).unwrap(), original);
 
     // Unsupported type is rejected before touching the device.
     assert!(matches!(

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { filterBooks, formatBadges, normalize, preferredFormat, type Book } from "./filter";
+import { applyView } from "./library";
+import { formatBadges, normalize, preferredFormat, type Book } from "./filter";
 
 function book(id: string, title: string, author: string, exts: string[]): Book {
   return {
@@ -22,23 +23,31 @@ describe("normalize", () => {
   });
 });
 
-describe("filterBooks", () => {
+describe("applyView search", () => {
+  const view = (query: string) => ({
+    query,
+    formats: [] as string[],
+    tags: [] as string[],
+    sort: "title" as const,
+    dir: "asc" as const,
+  });
+
   it("returns everything for an empty query", () => {
-    expect(filterBooks(books, "   ")).toHaveLength(3);
+    expect(applyView(books, view("   "))).toHaveLength(3);
   });
 
   it("matches titles case-insensitively", () => {
-    const out = filterBooks(books, "ichigo");
+    const out = applyView(books, view("ichigo"));
     expect(out.map((b) => b.id)).toEqual(["a"]);
   });
 
   it("matches authors ignoring accents", () => {
-    const out = filterBooks(books, "hector");
+    const out = applyView(books, view("hector"));
     expect(out.map((b) => b.id)).toEqual(["a"]);
   });
 
   it("returns nothing when nothing matches", () => {
-    expect(filterBooks(books, "zzz")).toEqual([]);
+    expect(applyView(books, view("zzz"))).toEqual([]);
   });
 });
 

@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.2 — 2026-12-29
+
+Bugfix release.
+
+- **Watch folder**: seen files are remembered across restarts, so editing a book after it
+  was imported is not overwritten on the next launch. Files dropped while the app was closed
+  still import. macOS `._*` AppleDouble files are ignored, so a real book next to one is
+  still imported.
+- **Import from Calibre**: Windows paths work for the default destination. A stray book file
+  at the library root is not treated as the library itself.
+- **Find duplicates**: entries with the same title are grouped only when authors are equal
+  or unknown; `A` is no longer treated as matching `Aaron`.
+- **Send via USB**: a same-name file already on the Kindle is treated as copied only when
+  the bytes match.
+- Library open shows the grid before covers finish loading. Auto-fetch on import no longer
+  holds the library lock during HTTP.
+- An empty Calibre import no longer leaves a leftover destination folder.
+- Tests: 94 Rust, 78 Vitest, all offline.
+
 ## 0.3.1 — 2026-12-29
 
 - **Import from Calibre flow fixed**: one folder picker (with a title) opens a confirmation

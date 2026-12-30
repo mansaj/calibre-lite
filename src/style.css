@@ -402,6 +402,7 @@ button.danger {
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   gap: 1rem;
   max-width: 640px;
+  margin: 0 auto;
 }
 
 .path-card {
@@ -500,11 +501,6 @@ button.danger {
 
 button.toggle {
   padding: 0.3rem 0.7rem;
-}
-
-
-.setup-paths {
-  margin: 0 auto;
 }
 
 .ci-paths {

@@ -53,12 +53,6 @@ export interface DuplicateGroup {
   books: Book[];
 }
 
-export interface KindleDevice {
-  name: string;
-  root: string;
-  documents: string;
-}
-
 export interface AppSettingsView {
   auto_fetch_metadata: boolean;
   watch_folder?: string | null;
@@ -89,19 +83,6 @@ export function normalize(text: string): string {
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase();
-}
-
-// Case- and accent-insensitive search over title and author.
-export function filterBooks(books: Book[], query: string): Book[] {
-  const q = normalize(query.trim());
-  if (!q) {
-    return books;
-  }
-  return books.filter(
-    (b) =>
-      normalize(b.meta.title).includes(q) ||
-      normalize(b.meta.author).includes(q),
-  );
 }
 
 // Uppercase extension badges for a book, e.g. ["EPUB", "PDF"].

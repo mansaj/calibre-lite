@@ -158,7 +158,9 @@ docs/plans/       the product and implementation plan behind this release
     new library folder next to it (editable / Choose another folder…) → Import → books, series
     and covers land in the chosen new library folder.
 16. Find duplicates on two entries with the same title → merge → one entry keeps both formats.
+    Same title with unrelated authors (`A` vs `Aaron`) stays ungrouped.
 17. Settings → Watch folder → drop an EPUB into it → book appears within ~5 seconds.
+    Edit that book's title, restart the app: the edited title is kept.
 18. Select a book → Convert for Kindle (MOBI) → a MOBI badge appears; Send via USB copies the
     file to a mounted Kindle's `documents` folder (or reports that no Kindle is connected).
 
