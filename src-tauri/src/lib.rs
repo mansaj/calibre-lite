@@ -2,9 +2,11 @@
 
 pub mod service;
 
-use calibre_lite_core::{Book, Candidate, CoreError, KindleSettings, MetaPatch};
+use calibre_lite_core::duplicates::DuplicateGroup;
+use calibre_lite_core::usb::KindleDevice;
+use calibre_lite_core::{AppSettings, Book, Candidate, CoreError, KindleSettings, MetaPatch};
 use serde::Serialize;
-use service::Service;
+use service::{ApplyOutcome, CalibreOutcome, ImportOutcome, Service};
 use std::sync::Arc;
 use tauri::Manager;
 use tauri_plugin_opener::OpenerExt;
@@ -35,7 +37,7 @@ fn list_books(state: Svc<'_>) -> Result<Vec<Book>, String> {
 
 /// Import files (blocking file I/O runs off the UI thread).
 #[tauri::command]
-async fn import_files(state: Svc<'_>, paths: Vec<String>) -> Result<Vec<Book>, String> {
+async fn import_files(state: Svc<'_>, paths: Vec<String>) -> Result<ImportOutcome, String> {
     let svc = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || svc.import_files(&paths))
         .await
@@ -45,7 +47,7 @@ async fn import_files(state: Svc<'_>, paths: Vec<String>) -> Result<Vec<Book>, S
 
 /// Import every book file under a folder.
 #[tauri::command]
-async fn import_folder(state: Svc<'_>, path: String) -> Result<Vec<Book>, String> {
+async fn import_folder(state: Svc<'_>, path: String) -> Result<ImportOutcome, String> {
     let svc = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || svc.import_folder(&path))
         .await
@@ -88,6 +90,107 @@ async fn update_books(
 ) -> Result<Vec<Book>, String> {
     let svc = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || svc.update_books(&ids, patch))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err)
+}
+
+/// Apply a metadata candidate (title/author and optionally the cover).
+#[tauri::command]
+async fn apply_candidate(
+    state: Svc<'_>,
+    id: String,
+    candidate: Candidate,
+    replace_cover: bool,
+) -> Result<ApplyOutcome, String> {
+    let svc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || svc.apply_candidate(&id, candidate, replace_cover))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err)
+}
+
+/// App settings for the Settings sheet.
+#[tauri::command]
+fn get_settings(state: Svc<'_>) -> Result<AppSettings, String> {
+    state.get_settings().map_err(err)
+}
+
+/// Toggle auto-fetch of metadata for new imports.
+#[tauri::command]
+fn set_auto_fetch_metadata(state: Svc<'_>, enabled: bool) -> Result<(), String> {
+    state.set_auto_fetch_metadata(enabled).map_err(err)
+}
+
+/// Set or clear the watched folder (imports existing files immediately).
+#[tauri::command]
+async fn set_watch_folder(state: Svc<'_>, folder: Option<String>) -> Result<Vec<Book>, String> {
+    let svc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || svc.set_watch_folder(folder))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err)
+}
+
+/// Import a calibre library folder into a new/existing library at `library_path`.
+#[tauri::command]
+async fn import_calibre(
+    state: Svc<'_>,
+    calibre_folder: String,
+    library_path: String,
+) -> Result<CalibreOutcome, String> {
+    let svc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || svc.import_calibre(&calibre_folder, &library_path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err)
+}
+
+/// Duplicate groups in the open library.
+#[tauri::command]
+async fn find_duplicates(state: Svc<'_>) -> Result<Vec<DuplicateGroup>, String> {
+    let svc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || svc.find_duplicates())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err)
+}
+
+/// Merge duplicate entries into the kept book.
+#[tauri::command]
+async fn merge_books(
+    state: Svc<'_>,
+    keep_id: String,
+    merge_ids: Vec<String>,
+) -> Result<Book, String> {
+    let svc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || svc.merge_books(&keep_id, &merge_ids))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err)
+}
+
+/// Kindles mounted over USB.
+#[tauri::command]
+fn list_kindle_devices(state: Svc<'_>) -> Vec<KindleDevice> {
+    state.list_kindle_devices()
+}
+
+/// Copy a book's file to a USB-connected Kindle.
+#[tauri::command]
+async fn send_to_kindle_usb(state: Svc<'_>, id: String, ext: String) -> Result<String, String> {
+    let svc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || svc.send_to_kindle_usb(&id, &ext))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err)
+}
+
+/// Convert the book's EPUB to MOBI and attach it as a format.
+#[tauri::command]
+async fn convert_to_kindle(state: Svc<'_>, id: String) -> Result<Book, String> {
+    let svc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || svc.convert_to_kindle(&id))
         .await
         .map_err(|e| e.to_string())?
         .map_err(err)
@@ -182,6 +285,16 @@ pub fn run() {
             let service = Service::open(&config_dir)
                 .map_err(|e| format!("could not initialize Calibre Lite: {e}"))?;
             app.manage(Arc::new(service));
+            // Watch-folder poller: every 5 seconds import new files and tell the UI.
+            let svc = app.state::<Arc<Service>>().inner().clone();
+            let handle = app.handle().clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                if let Ok(Some(books)) = svc.watch_poll() {
+                    use tauri::Emitter;
+                    let _ = handle.emit("library-changed", books);
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -195,6 +308,16 @@ pub fn run() {
             update_book,
             delete_books,
             update_books,
+            apply_candidate,
+            get_settings,
+            set_auto_fetch_metadata,
+            set_watch_folder,
+            import_calibre,
+            find_duplicates,
+            merge_books,
+            list_kindle_devices,
+            send_to_kindle_usb,
+            convert_to_kindle,
             fetch_metadata,
             cover_data_url,
             get_kindle_settings,

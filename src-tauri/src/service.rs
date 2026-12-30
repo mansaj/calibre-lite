@@ -6,9 +6,13 @@ use base64::Engine;
 use calibre_lite_core::kindle::{self, Mailer, SmtpMailer};
 use calibre_lite_core::metadata_fetch::{self, HttpClient, UreqClient};
 use calibre_lite_core::settings::{KeyringSecrets, SecretStore, SettingsStore};
+use calibre_lite_core::duplicates::DuplicateGroup;
+use calibre_lite_core::usb::{self, KindleDevice};
 use calibre_lite_core::{
     AppSettings, Book, Candidate, CoreError, KindleSettings, Library, MetaPatch,
 };
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -36,6 +40,31 @@ pub struct Service {
     http: Box<dyn HttpClient + Send + Sync>,
     mailers: Box<dyn MailerFactory>,
     library: Mutex<Option<Library>>,
+    watch_seen: Mutex<HashMap<PathBuf, (u64, u64)>>,
+}
+
+/// Result of an import command: the refreshed library plus how many books auto-fetch filled.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportOutcome {
+    pub books: Vec<Book>,
+    pub auto_fetched: usize,
+}
+
+/// Result of applying a metadata candidate: the book, and whether its cover changed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApplyOutcome {
+    pub book: Book,
+    pub cover_applied: bool,
+    pub cover_error: Option<String>,
+}
+
+/// Result of importing a calibre library folder.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CalibreOutcome {
+    pub books: Vec<Book>,
+    pub imported: usize,
+    pub skipped: usize,
+    pub auto_fetched: usize,
 }
 
 impl Service {
@@ -81,6 +110,7 @@ impl Service {
             http,
             mailers,
             library: Mutex::new(library),
+            watch_seen: Mutex::new(HashMap::new()),
         }
     }
 
@@ -146,17 +176,61 @@ impl Service {
         self.with_library(|lib| lib.list_books())
     }
 
+    /// Auto-fill metadata for the given books when they have no author yet.
+    fn auto_fetch_books(&self, lib: &mut Library, ids: &[String]) -> usize {
+        let mut filled = 0;
+        for id in ids {
+            let Ok(Some(book)) = lib.get_book(id) else {
+                continue;
+            };
+            if book.meta.author != "Unknown author" {
+                continue;
+            }
+            let Ok(candidates) = metadata_fetch::fetch_candidates(&book.meta, self.http.as_ref())
+            else {
+                continue;
+            };
+            let Some(top) = candidates.first() else {
+                continue;
+            };
+            let patch = MetaPatch {
+                title: Some(top.title.clone()),
+                author: Some(top.author.clone()),
+                ..Default::default()
+            };
+            if lib.update_meta(id, patch).is_err() {
+                continue;
+            }
+            if let Some(url) = &top.cover_url {
+                if let Ok(bytes) = self.http.get_bytes(url) {
+                    let _ = lib.apply_cover(id, &bytes);
+                }
+            }
+            filled += 1;
+        }
+        filled
+    }
+
     /// Copy files into the library and return the refreshed book list.
-    pub fn import_files(&self, paths: &[String]) -> Result<Vec<Book>, CoreError> {
+    pub fn import_files(&self, paths: &[String]) -> Result<ImportOutcome, CoreError> {
         let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        let auto = self.settings()?.auto_fetch_metadata;
         self.with_library(|lib| {
-            lib.import_files(&paths)?;
-            lib.list_books()
+            let imported = lib.import_files(&paths)?;
+            let mut auto_fetched = 0;
+            if auto {
+                let ids: Vec<String> = imported.iter().map(|b| b.id.clone()).collect();
+                auto_fetched = self.auto_fetch_books(lib, &ids);
+            }
+            Ok(ImportOutcome {
+                books: lib.list_books()?,
+                auto_fetched,
+            })
         })
     }
 
     /// Import every book file under a folder (recursively) and return the refreshed book list.
-    pub fn import_folder(&self, folder: &str) -> Result<Vec<Book>, CoreError> {
+    pub fn import_folder(&self, folder: &str) -> Result<ImportOutcome, CoreError> {
         let root = PathBuf::from(folder);
         if !root.is_dir() {
             return Err(CoreError::not_found(&root));
@@ -164,20 +238,256 @@ impl Service {
         let mut paths = Vec::new();
         collect_book_files(&root, &mut paths, 8)?;
         paths.sort();
+        let auto = self.settings()?.auto_fetch_metadata;
         self.with_library(|lib| {
             let mut first_error: Option<CoreError> = None;
+            let mut imported_ids: Vec<String> = Vec::new();
             for path in &paths {
-                if let Err(e) = lib.import_files(std::slice::from_ref(path)) {
-                    if first_error.is_none() {
-                        first_error = Some(e);
+                match lib.import_files(std::slice::from_ref(path)) {
+                    Ok(books) => imported_ids.extend(books.into_iter().map(|b| b.id)),
+                    Err(e) => {
+                        if first_error.is_none() {
+                            first_error = Some(e);
+                        }
                     }
                 }
             }
-            match first_error {
-                Some(e) => Err(e),
-                None => lib.list_books(),
+            if let Some(e) = first_error {
+                return Err(e);
             }
+            let mut auto_fetched = 0;
+            if auto {
+                auto_fetched = self.auto_fetch_books(lib, &imported_ids);
+            }
+            Ok(ImportOutcome {
+                books: lib.list_books()?,
+                auto_fetched,
+            })
         })
+    }
+
+    /// Import an existing calibre library folder into a (new) Calibre Lite library.
+    pub fn import_calibre(
+        &self,
+        calibre_folder: &str,
+        library_path: &str,
+    ) -> Result<CalibreOutcome, CoreError> {
+        let source = PathBuf::from(calibre_folder);
+        if !source.is_dir() {
+            return Err(CoreError::not_found(&source));
+        }
+        let mut library = Library::open(library_path)?;
+        let result = library.import_calibre(&source)?;
+        let auto = self.settings()?.auto_fetch_metadata;
+        let mut auto_fetched = 0;
+        if auto {
+            let ids: Vec<String> = library
+                .list_books()?
+                .into_iter()
+                .filter(|b| b.meta.author == "Unknown author")
+                .map(|b| b.id)
+                .collect();
+            auto_fetched = self.auto_fetch_books(&mut library, &ids);
+        }
+        let books = library.list_books()?;
+        let mut settings = self.settings()?;
+        settings.library_path = Some(library_path.to_string());
+        self.save_settings(&settings)?;
+        *self
+            .library
+            .lock()
+            .map_err(|_| CoreError::InvalidLibrary("library lock poisoned".into()))? =
+            Some(library);
+        Ok(CalibreOutcome {
+            books,
+            imported: result.imported,
+            skipped: result.skipped,
+            auto_fetched,
+        })
+    }
+
+    /// Apply a metadata candidate: title/author always, cover when requested and available.
+    pub fn apply_candidate(
+        &self,
+        id: &str,
+        candidate: Candidate,
+        replace_cover: bool,
+    ) -> Result<ApplyOutcome, CoreError> {
+        let book = self.update_book(
+            id,
+            MetaPatch {
+                title: Some(candidate.title.clone()),
+                author: Some(candidate.author.clone()),
+                ..Default::default()
+            },
+        )?;
+        if !replace_cover {
+            return Ok(ApplyOutcome {
+                book,
+                cover_applied: false,
+                cover_error: None,
+            });
+        }
+        let Some(url) = candidate.cover_url.as_deref() else {
+            return Ok(ApplyOutcome {
+                book,
+                cover_applied: false,
+                cover_error: None,
+            });
+        };
+        match self.http.get_bytes(url) {
+            Ok(bytes) => match self.with_library(|lib| lib.apply_cover(id, &bytes)) {
+                Ok(book) => Ok(ApplyOutcome {
+                    book,
+                    cover_applied: true,
+                    cover_error: None,
+                }),
+                Err(e) => Ok(ApplyOutcome {
+                    book,
+                    cover_applied: false,
+                    cover_error: Some(e.to_string()),
+                }),
+            },
+            Err(e) => Ok(ApplyOutcome {
+                book,
+                cover_applied: false,
+                cover_error: Some(format!("cover download failed: {e}")),
+            }),
+        }
+    }
+
+    /// All app settings (used by the Settings sheet).
+    pub fn get_settings(&self) -> Result<AppSettings, CoreError> {
+        self.settings()
+    }
+
+    /// Turn auto-fetch of missing metadata for new imports on or off.
+    pub fn set_auto_fetch_metadata(&self, enabled: bool) -> Result<(), CoreError> {
+        let mut settings = self.settings()?;
+        settings.auto_fetch_metadata = enabled;
+        self.save_settings(&settings)
+    }
+
+    /// Set (or clear) the folder watched for new book files; imports what is already there.
+    pub fn set_watch_folder(&self, folder: Option<String>) -> Result<Vec<Book>, CoreError> {
+        let mut settings = self.settings()?;
+        if let Some(folder) = &folder {
+            let root = PathBuf::from(folder);
+            if !root.is_dir() {
+                return Err(CoreError::not_found(&root));
+            }
+            let canonical = root.canonicalize().unwrap_or(root);
+            if let Some(lib_path) = self.settings()?.library_path {
+                if let Ok(lib_root) = PathBuf::from(&lib_path).canonicalize() {
+                    if canonical.starts_with(&lib_root) {
+                        return Err(CoreError::InvalidLibrary(
+                            "the watch folder cannot be inside the library folder".into(),
+                        ));
+                    }
+                }
+            }
+            settings.watch_folder = Some(canonical.to_string_lossy().into_owned());
+        } else {
+            settings.watch_folder = None;
+        }
+        self.save_settings(&settings)?;
+        if let Ok(mut seen) = self.watch_seen.lock() {
+            seen.clear();
+        }
+        if folder.is_some() {
+            let _ = self.watch_poll()?;
+        }
+        self.list_books()
+    }
+
+    /// Poll the watched folder; imports new or changed files and returns the new list.
+    pub fn watch_poll(&self) -> Result<Option<Vec<Book>>, CoreError> {
+        let Some(folder) = self.settings()?.watch_folder else {
+            return Ok(None);
+        };
+        let root = PathBuf::from(&folder);
+        if !root.is_dir() {
+            return Ok(None);
+        }
+        let mut files = Vec::new();
+        collect_book_files(&root, &mut files, 8)?;
+        files.sort();
+        let mut new_paths: Vec<String> = Vec::new();
+        {
+            let mut seen = self
+                .watch_seen
+                .lock()
+                .map_err(|_| CoreError::InvalidLibrary("watch lock poisoned".into()))?;
+            for path in files {
+                let Ok(meta) = std::fs::metadata(&path) else {
+                    continue;
+                };
+                let modified = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let key = (meta.len(), modified);
+                if seen.get(&path) != Some(&key) {
+                    seen.insert(path.clone(), key);
+                    new_paths.push(path.to_string_lossy().into_owned());
+                }
+            }
+        }
+        if new_paths.is_empty() {
+            return Ok(None);
+        }
+        let outcome = self.import_files(&new_paths)?;
+        Ok(Some(outcome.books))
+    }
+
+    /// Duplicate groups in the open library.
+    pub fn find_duplicates(&self) -> Result<Vec<DuplicateGroup>, CoreError> {
+        self.with_library(|lib| lib.find_duplicates())
+    }
+
+    /// Merge books into `keep_id` (formats, cover, empty series/tag filled; merged go to trash).
+    pub fn merge_books(&self, keep_id: &str, merge_ids: &[String]) -> Result<Book, CoreError> {
+        self.with_library(|lib| lib.merge_books(keep_id, merge_ids))
+    }
+
+    /// Kindles currently mounted over USB.
+    pub fn list_kindle_devices(&self) -> Vec<KindleDevice> {
+        usb::find_kindle_volumes()
+    }
+
+    /// Copy a book's format to a USB-connected Kindle's documents folder.
+    pub fn send_to_kindle_usb(&self, id: &str, ext: &str) -> Result<String, CoreError> {
+        let ext = ext.trim_start_matches('.').to_ascii_lowercase();
+        usb::check_usb_format(&ext)?;
+        let path = self.with_library(|lib| {
+            let book = lib
+                .get_book(id)?
+                .ok_or_else(|| CoreError::InvalidLibrary(format!("no such book: {id}")))?;
+            let format = book
+                .formats
+                .iter()
+                .find(|f| f.ext == ext)
+                .ok_or_else(|| {
+                    CoreError::UnsupportedFormat(format!(
+                        "this book has no .{ext} file to copy (format not present)"
+                    ))
+                })?;
+            lib.checked_file_path(&book.id, &format.filename)
+        })?;
+        let devices = usb::find_kindle_volumes();
+        let device = devices.first().ok_or_else(|| {
+            CoreError::InvalidLibrary(
+                "No Kindle found over USB — connect your Kindle with a cable and make sure it is mounted".into(),
+            )
+        })?;
+        usb::send_file_to_kindle(device, &path, &ext)
+    }
+
+    /// Convert the book's EPUB to MOBI and attach it as a new format.
+    pub fn convert_to_kindle(&self, id: &str) -> Result<Book, CoreError> {
+        self.with_library(|lib| lib.convert_to_kindle(id))
     }
 
     /// Absolute path of the file to hand to the OS reader (EPUB preferred).

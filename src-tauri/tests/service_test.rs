@@ -14,12 +14,31 @@ const OL_JSON: &str = r#"{"docs": [
   {"title": "Another Book", "author_name": ["Someone"], "first_publish_year": 1990}
 ]}"#;
 
-struct MockHttp;
+const OL_COVER_JSON: &str = r#"{"docs": [
+  {"title": "The Sample Book", "author_name": ["Ada Author"], "first_publish_year": 1921, "cover_i": 12345}
+]}"#;
+
+struct MockHttp {
+    ol: &'static str,
+    bytes: Option<Vec<u8>>,
+}
 
 impl HttpClient for MockHttp {
     fn get(&self, _url: &str) -> Result<String, String> {
-        Ok(OL_JSON.to_string())
+        Ok(self.ol.to_string())
     }
+
+    fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, String> {
+        self.bytes
+            .clone()
+            .ok_or_else(|| "mock has no bytes".to_string())
+    }
+}
+
+fn tiny_png() -> Vec<u8> {
+    let mut v = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    v.extend_from_slice(&[0u8; 16]);
+    v
 }
 
 struct RecordingFactory {
@@ -70,6 +89,10 @@ struct Harness {
 }
 
 fn harness() -> Harness {
+    harness_with_http(Box::new(MockHttp { ol: OL_JSON, bytes: None }))
+}
+
+fn harness_with_http(http: Box<dyn HttpClient + Send + Sync>) -> Harness {
     let tmp = TempDir::new().unwrap();
     let sent = Arc::new(Mutex::new(Vec::new()));
     let test_calls = Arc::new(Mutex::new(0));
@@ -81,7 +104,7 @@ fn harness() -> Harness {
     let service = Service::with_parts(
         SettingsStore::in_memory().unwrap(),
         Box::new(MemorySecrets::default()),
-        Box::new(MockHttp),
+        http,
         Box::new(factory),
         None,
     );
@@ -116,6 +139,7 @@ fn with_library_and_books(h: &Harness) -> Vec<calibre_lite_core::Book> {
     h.service
         .import_files(&[fixture("sample.epub"), fixture("same.pdf")])
         .unwrap()
+        .books
 }
 
 #[test]
@@ -318,7 +342,7 @@ fn set_library_rebuilds_an_empty_index_from_existing_books() {
     let service = Service::with_parts(
         SettingsStore::in_memory().unwrap(),
         Box::new(MemorySecrets::default()),
-        Box::new(MockHttp),
+        Box::new(MockHttp { ol: OL_JSON, bytes: None }),
         Box::new(RecordingFactory {
             sent: Arc::new(Mutex::new(Vec::new())),
             test_calls: Arc::new(Mutex::new(0)),
@@ -345,7 +369,7 @@ fn import_folder_scans_nested_folders_and_skips_non_books() {
     std::fs::write(src.join("shelf/ignore.jpg"), b"not a book").unwrap();
     std::fs::write(src.join("shelf/ignore.xyz"), b"not a book").unwrap();
 
-    let books = h.service.import_folder(src.to_str().unwrap()).unwrap();
+    let books = h.service.import_folder(src.to_str().unwrap()).unwrap().books;
     assert_eq!(books.len(), 2, "two books imported from the folder");
 }
 
@@ -390,7 +414,8 @@ fn update_books_patches_many_and_returns_the_full_list() {
     let books = h
         .service
         .import_files(&[fixture("sample.epub"), fixture("sample.docx")])
-        .unwrap();
+        .unwrap()
+        .books;
     let ids: Vec<String> = books.iter().map(|b| b.id.clone()).collect();
 
     let updated = h
@@ -445,4 +470,228 @@ fn deleting_every_book_leaves_an_empty_list() {
     let remaining = h.service.delete_books(&ids).unwrap();
     assert!(remaining.is_empty());
     assert!(h.service.list_books().unwrap().is_empty());
+}
+
+#[test]
+fn apply_candidate_applies_text_and_cover() {
+    let h = harness_with_http(Box::new(MockHttp {
+        ol: OL_COVER_JSON,
+        bytes: Some(tiny_png()),
+    }));
+    let library = h.tmp.path().join("library");
+    h.service.set_library(library.to_str().unwrap()).unwrap();
+    let books = h.service.import_files(&[fixture("sample.epub")]).unwrap().books;
+    let id = books[0].id.clone();
+
+    let candidates = h.service.fetch_metadata(&id).unwrap();
+    assert_eq!(candidates.len(), 1);
+    let candidate = candidates[0].clone();
+    assert_eq!(
+        candidate.cover_url.as_deref(),
+        Some("https://covers.openlibrary.org/b/id/12345-L.jpg")
+    );
+    assert!(candidate
+        .cover_preview
+        .as_deref()
+        .unwrap_or("")
+        .starts_with("data:image/png;base64,"));
+
+    let outcome = h.service.apply_candidate(&id, candidate.clone(), true).unwrap();
+    assert!(outcome.cover_applied);
+    assert!(outcome.cover_error.is_none());
+    assert_eq!(outcome.book.meta.title, "The Sample Book");
+    assert_eq!(outcome.book.meta.author, "Ada Author");
+    assert_eq!(outcome.book.meta.cover.as_deref(), Some("cover.png"));
+    let cover_path = PathBuf::from(library.to_str().unwrap())
+        .join(&id)
+        .join("cover.png");
+    assert!(cover_path.is_file());
+
+    // replace_cover=false never downloads the cover again (bytes would also pass).
+    let text_only = h.service.apply_candidate(&id, candidate, false).unwrap();
+    assert!(!text_only.cover_applied);
+    assert!(text_only.cover_error.is_none());
+}
+
+#[test]
+fn apply_candidate_keeps_text_when_the_cover_fails() {
+    let h = harness_with_http(Box::new(MockHttp {
+        ol: OL_COVER_JSON,
+        bytes: None,
+    }));
+    let library = h.tmp.path().join("library");
+    h.service.set_library(library.to_str().unwrap()).unwrap();
+    let books = h.service.import_files(&[fixture("sample.epub")]).unwrap().books;
+    let id = books[0].id.clone();
+    let candidate = h.service.fetch_metadata(&id).unwrap().remove(0);
+
+    let outcome = h.service.apply_candidate(&id, candidate, true).unwrap();
+    assert!(!outcome.cover_applied);
+    assert!(outcome.cover_error.is_some());
+    assert_eq!(outcome.book.meta.title, "The Sample Book");
+    assert_eq!(outcome.book.meta.author, "Ada Author");
+    // The EPUB's own embedded cover (if any) survives a failed cover download.
+    assert_eq!(outcome.book.meta.cover.as_deref(), Some("cover.png"));
+}
+
+#[test]
+fn auto_fetch_fills_unknown_author_imports_only() {
+    let h = harness();
+    let library = h.tmp.path().join("library");
+    h.service.set_library(library.to_str().unwrap()).unwrap();
+
+    // Off by default: unknown author stays untouched.
+    let outcome = h.service.import_files(&[fixture("sample.txt")]).unwrap();
+    assert_eq!(outcome.auto_fetched, 0);
+    assert_eq!(outcome.books[0].meta.author, "Unknown author");
+
+    h.service.set_auto_fetch_metadata(true).unwrap();
+    // A book with real metadata is skipped; the unknown-author one is filled.
+    let outcome = h
+        .service
+        .import_files(&[fixture("sample.epub"), fixture("plain.epub")])
+        .unwrap();
+    let filled = outcome
+        .books
+        .iter()
+        .find(|b| b.formats.iter().any(|f| f.filename == "plain.epub"))
+        .unwrap();
+    assert_eq!(filled.meta.author, "Ada Author");
+    let untouched = outcome
+        .books
+        .iter()
+        .find(|b| b.formats.iter().any(|f| f.filename == "sample.epub"))
+        .unwrap();
+    assert_eq!(untouched.meta.title, "The Sample Book");
+}
+
+#[test]
+fn import_calibre_creates_and_opens_the_library() {
+    let h = harness();
+    let calibre = h.tmp.path().join("calibre");
+    let book_dir = calibre.join("Ada Author").join("The Sample Book (1)");
+    std::fs::create_dir_all(&book_dir).unwrap();
+    std::fs::copy(fixture("sample.epub"), book_dir.join("sample.epub")).unwrap();
+    std::fs::write(
+        book_dir.join("metadata.opf"),
+        r#"<package><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+          <dc:title>The Sample Book</dc:title><dc:creator>Ada Author</dc:creator>
+          <meta name="calibre:series" content="Saga"/></metadata></package>"#,
+    )
+    .unwrap();
+
+    let dest = h.tmp.path().join("new-library");
+    let outcome = h
+        .service
+        .import_calibre(calibre.to_str().unwrap(), dest.to_str().unwrap())
+        .unwrap();
+    assert_eq!(outcome.imported, 1);
+    assert_eq!(outcome.books.len(), 1);
+    assert_eq!(outcome.books[0].meta.series.as_deref(), Some("Saga"));
+    assert_eq!(
+        h.service.library_path().unwrap().as_deref(),
+        Some(dest.to_str().unwrap())
+    );
+    assert_eq!(h.service.list_books().unwrap().len(), 1);
+}
+
+#[test]
+fn find_duplicates_and_merge_through_the_service() {
+    let h = harness();
+    let library = h.tmp.path().join("library");
+    h.service.set_library(library.to_str().unwrap()).unwrap();
+    let books = h
+        .service
+        .import_files(&[fixture("sample.epub"), fixture("sample.docx")])
+        .unwrap()
+        .books;
+    let doc = books
+        .iter()
+        .find(|b| b.meta.title == "The Sample Doc")
+        .unwrap()
+        .id
+        .clone();
+    h.service
+        .update_book(
+            &doc,
+            MetaPatch {
+                title: Some("The Sample Book".into()),
+                author: Some("Ada Author".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let groups = h.service.find_duplicates().unwrap();
+    assert_eq!(groups.len(), 1);
+    let keep = groups[0].books.iter().find(|b| b.id != doc).unwrap().id.clone();
+    let merged = h.service.merge_books(&keep, &[doc]).unwrap();
+    assert!(merged.formats.len() >= 2);
+    assert!(h.service.find_duplicates().unwrap().is_empty());
+}
+
+#[test]
+fn watch_folder_imports_new_files_and_rejects_library_overlap() {
+    let h = harness();
+    let library = h.tmp.path().join("library");
+    h.service.set_library(library.to_str().unwrap()).unwrap();
+    let watched = h.tmp.path().join("inbox");
+    std::fs::create_dir_all(&watched).unwrap();
+    std::fs::copy(fixture("sample.txt"), watched.join("sample.txt")).unwrap();
+    std::fs::write(watched.join("notes.md"), "not a book").unwrap();
+
+    let books = h
+        .service
+        .set_watch_folder(Some(watched.to_string_lossy().into_owned()))
+        .unwrap();
+    assert_eq!(books.len(), 1);
+
+    // Nothing new on a second poll.
+    assert!(h.service.watch_poll().unwrap().is_none());
+
+    // A newly dropped book is imported on the next poll.
+    std::fs::copy(fixture("sample.docx"), watched.join("sample.docx")).unwrap();
+    let polled = h.service.watch_poll().unwrap().expect("new book imported");
+    assert_eq!(polled.len(), 2);
+    assert!(h.service.watch_poll().unwrap().is_none());
+
+    // The watch folder may not be inside the library.
+    let inside = library.join("sub");
+    std::fs::create_dir_all(&inside).unwrap();
+    let err = h
+        .service
+        .set_watch_folder(Some(inside.to_string_lossy().into_owned()))
+        .unwrap_err();
+    assert!(matches!(err, CoreError::InvalidLibrary(_)));
+
+    // Clearing stops watching.
+    h.service.set_watch_folder(None).unwrap();
+    assert!(h.service.watch_poll().unwrap().is_none());
+}
+
+#[test]
+fn convert_to_kindle_attaches_a_mobi_format() {
+    let h = harness();
+    let library = h.tmp.path().join("library");
+    h.service.set_library(library.to_str().unwrap()).unwrap();
+    let books = h.service.import_files(&[fixture("sample.epub")]).unwrap().books;
+    let book = h.service.convert_to_kindle(&books[0].id).unwrap();
+    assert!(book.formats.iter().any(|f| f.ext == "mobi"));
+    let path = PathBuf::from(library.to_str().unwrap())
+        .join(&book.id)
+        .join("sample.mobi");
+    assert!(path.is_file());
+}
+
+#[test]
+fn usb_send_validates_format_and_file_presence() {
+    let h = harness();
+    let library = h.tmp.path().join("library");
+    h.service.set_library(library.to_str().unwrap()).unwrap();
+    let books = h.service.import_files(&[fixture("sample.txt")]).unwrap().books;
+    let id = books[0].id.clone();
+    let err = h.service.send_to_kindle_usb(&id, "exe").unwrap_err();
+    assert!(matches!(err, CoreError::UnsupportedFormat(_)));
+    // The book has no EPUB file, so it fails before looking for a device.
+    let err = h.service.send_to_kindle_usb(&id, "epub").unwrap_err();
+    assert!(matches!(err, CoreError::UnsupportedFormat(_)));
 }
