@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import * as api from "./lib/api";
-  import { filterBooks, type Book, type Candidate, type KindleSettings, type KindleSettingsView, type MetaPatch } from "./lib/filter";
+  import { type Book, type Candidate, type KindleSettings, type KindleSettingsView, type MetaPatch } from "./lib/filter";
+  import { applyView, availableFacets, type SortDir, type SortKey } from "./lib/library";
   import { pickDirectory, pickFiles } from "./lib/dialog";
   import { onFileDrop } from "./lib/events";
   import BookCard from "./lib/components/BookCard.svelte";
@@ -10,6 +11,11 @@
   import EditDialog from "./lib/components/EditDialog.svelte";
   import FetchDialog from "./lib/components/FetchDialog.svelte";
   import KindleSettingsSheet from "./lib/components/KindleSettingsSheet.svelte";
+  import SelectionToolbar from "./lib/components/SelectionToolbar.svelte";
+  import SortFilterBar from "./lib/components/SortFilterBar.svelte";
+  import ConfirmRemoveDialog from "./lib/components/ConfirmRemoveDialog.svelte";
+  import BulkEditDialog from "./lib/components/BulkEditDialog.svelte";
+  import BookDetails from "./lib/components/BookDetails.svelte";
 
   const SENDABLE_FORMATS = ["epub", "pdf", "docx", "txt"];
 
@@ -30,7 +36,25 @@
   let sendingId = $state<string | null>(null);
   let pendingSend = $state<{ book: Book; ext: string } | null>(null);
 
-  const visibleBooks = $derived(filterBooks(books, query));
+  let selected = $state<Set<string>>(new Set());
+  let sortKey = $state<SortKey>("title");
+  let sortDir = $state<SortDir>("asc");
+  let selectedFormats = $state<string[]>([]);
+  let selectedTags = $state<string[]>([]);
+  let bulkEditing = $state(false);
+  let removingIds = $state<string[] | null>(null);
+
+  const facets = $derived(availableFacets(books));
+  const visibleBooks = $derived(
+    applyView(books, {
+      query,
+      formats: selectedFormats,
+      tags: selectedTags,
+      sort: sortKey,
+      dir: sortDir,
+    }),
+  );
+  const selectedBooks = $derived(books.filter((b) => selected.has(b.id)));
 
   onMount(() => {
     void load();
@@ -43,13 +67,19 @@
     return () => unlisten?.();
   });
 
+  function replaceBooks(next: Book[]) {
+    books = next;
+    const ids = new Set(next.map((b) => b.id));
+    selected = new Set([...selected].filter((id) => ids.has(id)));
+  }
+
   async function load() {
     loading = true;
     error = null;
     try {
       libraryPath = await api.getLibraryPath();
       if (libraryPath) {
-        books = await api.listBooks();
+        replaceBooks(await api.listBooks());
         await loadCovers();
       }
     } catch (e) {
@@ -76,7 +106,7 @@
 
   async function refreshBooks() {
     try {
-      books = await api.listBooks();
+      replaceBooks(await api.listBooks());
       await loadCovers();
     } catch {
       // Keep the previous list when the refresh itself fails.
@@ -91,7 +121,7 @@
         return;
       }
       libraryPath = dir;
-      books = await api.setLibrary(dir);
+      replaceBooks(await api.setLibrary(dir));
       await loadCovers();
     } catch (e) {
       error = String(e);
@@ -105,7 +135,7 @@
       return;
     }
     try {
-      books = await api.importFiles(paths);
+      replaceBooks(await api.importFiles(paths));
       await loadCovers();
       notice = `Imported ${paths.length} file${paths.length === 1 ? "" : "s"}.`;
     } catch (e) {
@@ -134,13 +164,81 @@
       if (!dir) {
         return;
       }
-      books = await api.importFolder(dir);
+      replaceBooks(await api.importFolder(dir));
       await loadCovers();
       notice = "Imported books from the folder.";
     } catch (e) {
       await refreshBooks();
       error = String(e);
     }
+  }
+
+  function onSelect(book: Book, event: { metaKey: boolean; ctrlKey: boolean }) {
+    if (event.metaKey || event.ctrlKey) {
+      const next = new Set(selected);
+      if (next.has(book.id)) {
+        next.delete(book.id);
+      } else {
+        next.add(book.id);
+      }
+      selected = next;
+    } else {
+      selected = new Set([book.id]);
+    }
+  }
+
+  function selectAllVisible() {
+    selected = new Set(visibleBooks.map((b) => b.id));
+  }
+
+  function clearSelection() {
+    selected = new Set();
+  }
+
+  function onKeydown(event: KeyboardEvent) {
+    if (event.key !== "Escape") {
+      return;
+    }
+    if (editing || fetching || showSettings || bulkEditing || removingIds) {
+      return;
+    }
+    clearSelection();
+  }
+
+  function clearFilters() {
+    query = "";
+    selectedFormats = [];
+    selectedTags = [];
+  }
+
+  function openRemove(ids: string[]) {
+    if (ids.length > 0) {
+      removingIds = ids;
+    }
+  }
+
+  async function confirmRemove() {
+    const ids = removingIds ?? [];
+    removingIds = null;
+    if (ids.length === 0) {
+      return;
+    }
+    error = null;
+    notice = null;
+    try {
+      replaceBooks(await api.deleteBooks(ids));
+      notice = `Removed ${ids.length} book${ids.length === 1 ? "" : "s"} to the library trash.`;
+    } catch (e) {
+      error = `Remove failed: ${String(e)}`;
+    }
+  }
+
+  async function saveBulkEdit(patch: MetaPatch) {
+    const ids = [...selected];
+    const updated = await api.updateBooks(ids, patch);
+    replaceBooks(updated);
+    bulkEditing = false;
+    notice = `Updated ${ids.length} book${ids.length === 1 ? "" : "s"}.`;
   }
 
   async function openBook(book: Book) {
@@ -157,7 +255,7 @@
       return;
     }
     const updated = await api.updateBook(editing.id, patch);
-    books = books.map((b) => (b.id === updated.id ? updated : b));
+    replaceBooks(books.map((b) => (b.id === updated.id ? updated : b)));
     editing = null;
   }
 
@@ -184,7 +282,7 @@
         title: candidate.title,
         author: candidate.author,
       });
-      books = books.map((b) => (b.id === updated.id ? updated : b));
+      replaceBooks(books.map((b) => (b.id === updated.id ? updated : b)));
       fetching = null;
     } catch (e) {
       fetchError = String(e);
@@ -251,6 +349,8 @@
   }
 </script>
 
+<svelte:window onkeydown={onKeydown} />
+
 <main>
   <header>
     <h1>Calibre Lite</h1>
@@ -278,22 +378,64 @@
     </section>
   {:else if books.length === 0}
     <EmptyState onImport={importBooks} onImportFolder={importFolder} />
-  {:else if visibleBooks.length === 0}
-    <p class="no-results">No books match “{query}”.</p>
   {:else}
-    <section class="grid" aria-label="Library">
-      {#each visibleBooks as book (book.id)}
-        <BookCard
-          {book}
-          coverUrl={covers[book.id] ?? null}
-          sending={sendingId === book.id}
-          onopen={openBook}
-          onsend={beginSend}
-          onedit={(b) => (editing = b)}
-          onfetch={startFetch}
-        />
-      {/each}
-    </section>
+    <SelectionToolbar
+      selectedCount={selected.size}
+      onselectall={selectAllVisible}
+      onedit={() => (bulkEditing = true)}
+      onremove={() => openRemove([...selected])}
+      onclear={clearSelection}
+    />
+    <SortFilterBar
+      bind:sort={sortKey}
+      bind:dir={sortDir}
+      formats={facets.formats}
+      tags={facets.tags}
+      bind:selectedFormats
+      bind:selectedTags
+    />
+    {#if visibleBooks.length === 0}
+      <div class="no-results" data-testid="no-results">
+        <p>No books match the current filters.</p>
+        <button onclick={clearFilters}>Clear filters</button>
+      </div>
+    {:else}
+      <div class="library-layout">
+        <section class="grid" aria-label="Library" role="listbox" aria-multiselectable="true">
+          {#each visibleBooks as book (book.id)}
+            <BookCard
+              {book}
+              coverUrl={covers[book.id] ?? null}
+              sending={sendingId === book.id}
+              selected={selected.has(book.id)}
+              actionsDisabled={selected.size > 1}
+              onopen={openBook}
+              onsend={beginSend}
+              onedit={(b) => (editing = b)}
+              onfetch={startFetch}
+              onselect={onSelect}
+            />
+          {/each}
+        </section>
+        {#if selectedBooks.length === 0}
+          <aside class="details-panel" data-testid="details-hint">
+            <p class="hint">Select a book to see its details.</p>
+          </aside>
+        {:else if selectedBooks.length === 1}
+          <aside class="details-panel">
+            <BookDetails
+              book={selectedBooks[0]}
+              {libraryPath}
+              onopen={openBook}
+              onedit={(b) => (editing = b)}
+              onfetch={startFetch}
+              onsend={beginSend}
+              onremove={(ids) => openRemove(ids)}
+            />
+          </aside>
+        {/if}
+      </div>
+    {/if}
   {/if}
 
   {#if editing}
@@ -315,6 +457,20 @@
       onsave={saveKindleSettings}
       ontest={testConnection}
       onclose={closeSettings}
+    />
+  {/if}
+  {#if removingIds}
+    <ConfirmRemoveDialog
+      count={removingIds.length}
+      onconfirm={confirmRemove}
+      oncancel={() => (removingIds = null)}
+    />
+  {/if}
+  {#if bulkEditing && selectedBooks.length > 0}
+    <BulkEditDialog
+      count={selectedBooks.length}
+      onsave={saveBulkEdit}
+      onclose={() => (bulkEditing = false)}
     />
   {/if}
 </main>
