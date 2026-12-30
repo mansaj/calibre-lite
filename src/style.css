@@ -395,3 +395,109 @@ button.danger {
   padding: 2rem 1rem;
   color: var(--muted);
 }
+
+
+.setup-paths {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 1rem;
+  max-width: 640px;
+}
+
+.path-card {
+  text-align: left;
+  padding: 1.1rem;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--ink);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.path-card:hover {
+  border-color: var(--accent);
+}
+
+.path-card h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.path-card p {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.candidates li {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+}
+
+.candidate-cover {
+  width: 40px;
+  height: 60px;
+  object-fit: cover;
+  border-radius: 4px;
+  flex: 0 0 40px;
+  background: var(--panel);
+}
+
+.candidate-cover.placeholder {
+  border: 1px dashed var(--border);
+}
+
+.candidate-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  flex: 1;
+  min-width: 0;
+}
+
+.replace-cover {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+  margin-bottom: 0.5rem;
+}
+
+.dup-group {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.dup-group h3 {
+  margin: 0 0 0.4rem;
+  font-size: 0.9rem;
+}
+
+.dup-choice {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+}
+
+.setting {
+  margin-bottom: 1rem;
+}
+
+.setting h3 {
+  margin: 0 0 0.35rem;
+  font-size: 0.85rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+button.toggle {
+  padding: 0.3rem 0.7rem;
+}

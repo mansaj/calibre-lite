@@ -21,6 +21,8 @@ function props(overrides: Record<string, unknown> = {}) {
     onedit: vi.fn(),
     onfetch: vi.fn(),
     onsend: vi.fn(),
+    onsendusb: vi.fn(),
+    onconvert: vi.fn(),
     onremove: vi.fn(),
     ...overrides,
   };
@@ -54,6 +56,10 @@ describe("BookDetails", () => {
     expect(p.onopen).toHaveBeenCalledWith(book);
     await fireEvent.click(screen.getByText("Send to Kindle"));
     expect(p.onsend).toHaveBeenCalledWith(book, "epub");
+    await fireEvent.click(screen.getByText("Send via USB"));
+    expect(p.onsendusb).toHaveBeenCalledWith(book, "epub");
+    await fireEvent.click(screen.getByText("Convert for Kindle (MOBI)"));
+    expect(p.onconvert).toHaveBeenCalledWith(book);
     await fireEvent.click(screen.getByText("Remove"));
     expect(p.onremove).toHaveBeenCalledWith(["book-1"]);
   });

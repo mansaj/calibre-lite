@@ -3,10 +3,10 @@
 //! Every method takes `&self` and is testable without a Tauri runtime.
 
 use base64::Engine;
+use calibre_lite_core::duplicates::DuplicateGroup;
 use calibre_lite_core::kindle::{self, Mailer, SmtpMailer};
 use calibre_lite_core::metadata_fetch::{self, HttpClient, UreqClient};
 use calibre_lite_core::settings::{KeyringSecrets, SecretStore, SettingsStore};
-use calibre_lite_core::duplicates::DuplicateGroup;
 use calibre_lite_core::usb::{self, KindleDevice};
 use calibre_lite_core::{
     AppSettings, Book, Candidate, CoreError, KindleSettings, Library, MetaPatch,
@@ -465,15 +465,11 @@ impl Service {
             let book = lib
                 .get_book(id)?
                 .ok_or_else(|| CoreError::InvalidLibrary(format!("no such book: {id}")))?;
-            let format = book
-                .formats
-                .iter()
-                .find(|f| f.ext == ext)
-                .ok_or_else(|| {
-                    CoreError::UnsupportedFormat(format!(
-                        "this book has no .{ext} file to copy (format not present)"
-                    ))
-                })?;
+            let format = book.formats.iter().find(|f| f.ext == ext).ok_or_else(|| {
+                CoreError::UnsupportedFormat(format!(
+                    "this book has no .{ext} file to copy (format not present)"
+                ))
+            })?;
             lib.checked_file_path(&book.id, &format.filename)
         })?;
         let devices = usb::find_kindle_volumes();

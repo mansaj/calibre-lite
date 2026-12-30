@@ -294,7 +294,9 @@ impl Library {
             }
             formats.sort_by(|a, b| a.ext.cmp(&b.ext));
             if formats.is_empty() {
-                return Err(CoreError::Metadata("no book files in calibre folder".to_string()));
+                return Err(CoreError::Metadata(
+                    "no book files in calibre folder".to_string(),
+                ));
             }
             if meta.series.is_none() {
                 meta.series = entry.meta.series.clone();
@@ -345,7 +347,9 @@ impl Library {
                 )
             })?;
         if !util::is_safe_component(&epub.filename) {
-            return Err(CoreError::InvalidLibrary("unsafe format filename".to_string()));
+            return Err(CoreError::InvalidLibrary(
+                "unsafe format filename".to_string(),
+            ));
         }
         let dir = self.root.join(&book.id);
         let src = dir.join(&epub.filename);
@@ -390,10 +394,13 @@ impl Library {
             return Err(CoreError::Metadata("cover image is empty".to_string()));
         }
         if bytes.len() as u64 > 20 * 1024 * 1024 {
-            return Err(CoreError::Metadata("cover image is larger than 20 MB".to_string()));
+            return Err(CoreError::Metadata(
+                "cover image is larger than 20 MB".to_string(),
+            ));
         }
-        let ext = util::image_ext(bytes)
-            .ok_or_else(|| CoreError::Metadata("cover data is not a JPEG, PNG, GIF or WebP image".to_string()))?;
+        let ext = util::image_ext(bytes).ok_or_else(|| {
+            CoreError::Metadata("cover data is not a JPEG, PNG, GIF or WebP image".to_string())
+        })?;
         let dir = self.root.join(&book.id);
         if !dir.is_dir() {
             return Err(CoreError::not_found(&dir));
@@ -516,7 +523,9 @@ impl Library {
         }
         for id in merge_ids {
             if id == keep_id {
-                return Err(CoreError::InvalidLibrary("cannot merge a book into itself".to_string()));
+                return Err(CoreError::InvalidLibrary(
+                    "cannot merge a book into itself".to_string(),
+                ));
             }
             if !util::is_safe_component(id) {
                 return Err(CoreError::InvalidLibrary("unsafe book id".to_string()));

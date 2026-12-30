@@ -1,8 +1,14 @@
 // Thin wrappers over Tauri commands. Tests mock this module.
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AppSettingsView,
+  ApplyOutcome,
   Book,
+  CalibreOutcome,
   Candidate,
+  DuplicateGroup,
+  ImportOutcome,
+  KindleDevice,
   KindleSettings,
   KindleSettingsView,
   MetaPatch,
@@ -13,9 +19,14 @@ export const setLibrary = (path: string) =>
   invoke<Book[]>("set_library", { path });
 export const listBooks = () => invoke<Book[]>("list_books");
 export const importFiles = (paths: string[]) =>
-  invoke<Book[]>("import_files", { paths });
+  invoke<ImportOutcome>("import_files", { paths });
 export const importFolder = (path: string) =>
-  invoke<Book[]>("import_folder", { path });
+  invoke<ImportOutcome>("import_folder", { path });
+export const importCalibre = (calibreFolder: string, libraryPath: string) =>
+  invoke<CalibreOutcome>("import_calibre", {
+    calibreFolder,
+    libraryPath,
+  });
 export const rebuildIndex = () => invoke<Book[]>("rebuild_index");
 export const openBook = (id: string) => invoke<string>("open_book", { id });
 export const updateBook = (id: string, patch: MetaPatch) =>
@@ -26,6 +37,25 @@ export const updateBooks = (ids: string[], patch: MetaPatch) =>
   invoke<Book[]>("update_books", { ids, patch });
 export const fetchMetadata = (id: string) =>
   invoke<Candidate[]>("fetch_metadata", { id });
+export const applyCandidate = (
+  id: string,
+  candidate: Candidate,
+  replaceCover: boolean,
+) => invoke<ApplyOutcome>("apply_candidate", { id, candidate, replaceCover });
+export const getSettings = () => invoke<AppSettingsView>("get_settings");
+export const setAutoFetchMetadata = (enabled: boolean) =>
+  invoke<void>("set_auto_fetch_metadata", { enabled });
+export const setWatchFolder = (folder: string | null) =>
+  invoke<Book[]>("set_watch_folder", { folder });
+export const findDuplicates = () => invoke<DuplicateGroup[]>("find_duplicates");
+export const mergeBooks = (keepId: string, mergeIds: string[]) =>
+  invoke<Book>("merge_books", { keepId, mergeIds });
+export const listKindleDevices = () =>
+  invoke<KindleDevice[]>("list_kindle_devices");
+export const sendToKindleUsb = (id: string, ext: string) =>
+  invoke<string>("send_to_kindle_usb", { id, ext });
+export const convertToKindle = (id: string) =>
+  invoke<Book>("convert_to_kindle", { id });
 export const coverDataUrl = (id: string) =>
   invoke<string | null>("cover_data_url", { id });
 export const getKindleSettings = () =>

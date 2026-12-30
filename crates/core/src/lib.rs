@@ -17,8 +17,8 @@ pub mod types;
 pub mod usb;
 pub mod util;
 
-pub use error::{CoreError, Result};
 pub use calibre::CalibreImportResult;
+pub use error::{CoreError, Result};
 pub use library::Library;
 pub use types::{
     AppSettings, Book, BookId, BookMeta, Candidate, CoverImage, Extracted, FormatFile,

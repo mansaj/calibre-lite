@@ -13,9 +13,11 @@
     candidates: Candidate[];
     loading: boolean;
     error: string | null;
-    onapply: (candidate: Candidate) => Promise<void> | void;
+    onapply: (candidate: Candidate, replaceCover: boolean) => Promise<void> | void;
     onclose: () => void;
   } = $props();
+
+  let replaceCover = $state(true);
 </script>
 
 <div class="overlay" role="dialog" aria-label="Fetch metadata">
@@ -28,14 +30,29 @@
     {:else if candidates.length === 0}
       <p>No candidates found. Try editing the fields by hand.</p>
     {:else}
+      <label class="replace-cover">
+        <input type="checkbox" bind:checked={replaceCover} />
+        Replace cover
+      </label>
       <ul class="candidates">
         {#each candidates as candidate}
           <li>
-            <div>
+            {#if candidate.cover_preview}
+              <img
+                class="candidate-cover"
+                src={candidate.cover_preview}
+                alt="Cover for {candidate.title}"
+              />
+            {:else}
+              <div class="candidate-cover placeholder" aria-hidden="true"></div>
+            {/if}
+            <div class="candidate-text">
               <strong>{candidate.title}</strong>
-              <span>{candidate.author}{candidate.year ? ` · ${candidate.year}` : ""}</span>
+              <span>
+                {candidate.author}{candidate.year ? ` · ${candidate.year}` : ""} · {candidate.source}
+              </span>
             </div>
-            <button class="primary" onclick={() => onapply(candidate)}>Use this</button>
+            <button class="primary" onclick={() => onapply(candidate, replaceCover)}>Use this</button>
           </li>
         {/each}
       </ul>

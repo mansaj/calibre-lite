@@ -47,10 +47,7 @@ impl HttpClient for UreqClient {
             .header("User-Agent", "calibre-lite/0.1")
             .call()
             .map_err(|e| e.to_string())?;
-        response
-            .body_mut()
-            .read_to_vec()
-            .map_err(|e| e.to_string())
+        response.body_mut().read_to_vec().map_err(|e| e.to_string())
     }
 }
 
@@ -155,7 +152,11 @@ pub fn parse_open_library(body: &str) -> Vec<Candidate> {
     let mut out = Vec::new();
     if let Some(docs) = json.get("docs").and_then(Value::as_array) {
         for doc in docs.iter().take(3) {
-            let title = doc.get("title").and_then(Value::as_str).unwrap_or("").trim();
+            let title = doc
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
             if title.is_empty() {
                 continue;
             }
@@ -197,7 +198,11 @@ pub fn parse_google_books(body: &str) -> Vec<Candidate> {
             let Some(info) = item.get("volumeInfo") else {
                 continue;
             };
-            let title = info.get("title").and_then(Value::as_str).unwrap_or("").trim();
+            let title = info
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
             if title.is_empty() {
                 continue;
             }

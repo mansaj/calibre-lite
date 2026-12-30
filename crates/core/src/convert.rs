@@ -17,8 +17,32 @@ const RECORD_SIZE: usize = 4096;
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 
 const ALLOWED: [&str; 26] = [
-    "p", "br", "div", "span", "h1", "h2", "h3", "h4", "h5", "h6", "b", "i", "em", "strong",
-    "u", "ul", "ol", "li", "blockquote", "pre", "hr", "table", "tr", "td", "th", "sup",
+    "p",
+    "br",
+    "div",
+    "span",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "b",
+    "i",
+    "em",
+    "strong",
+    "u",
+    "ul",
+    "ol",
+    "li",
+    "blockquote",
+    "pre",
+    "hr",
+    "table",
+    "tr",
+    "td",
+    "th",
+    "sup",
 ];
 
 /// Convert an EPUB file into a MOBI6 file at `out_path`.
@@ -81,13 +105,7 @@ pub fn build_mobi_bytes(epub_path: &Path) -> Result<Vec<u8>> {
             continue;
         };
         let chapter_dir = dirname(&chapter_path);
-        let fragment = sanitize_xhtml(
-            &source,
-            &chapter_dir,
-            &mut zip,
-            &mut images,
-            &mut image_map,
-        );
+        let fragment = sanitize_xhtml(&source, chapter_dir, &mut zip, &mut images, &mut image_map);
         if !fragment.trim().is_empty() {
             html.push_str(&fragment);
             html.push_str("<mbp:pagebreak/>");

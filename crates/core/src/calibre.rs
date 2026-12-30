@@ -117,7 +117,13 @@ fn build_entry(dir: &Path, book_files: &[PathBuf], all_files: &[PathBuf]) -> Res
 
     // calibre stores covers as cover.jpg (sometimes cover.png) beside metadata.opf.
     let mut cover = None;
-    for name in ["cover.jpg", "cover.jpeg", "cover.png", "cover.gif", "cover.webp"] {
+    for name in [
+        "cover.jpg",
+        "cover.jpeg",
+        "cover.png",
+        "cover.gif",
+        "cover.webp",
+    ] {
         let p = dir.join(name);
         if p.is_file() {
             if let Ok(bytes) = fs::read(&p) {
@@ -171,10 +177,11 @@ pub fn parse_calibre_opf(xml: &str) -> Option<BookMeta> {
                 "meta" => read_meta_attrs(&e, &mut series),
                 _ => {}
             },
-            Ok(Event::Empty(e)) => match local_name(e.name().as_ref()) {
-                "meta" => read_meta_attrs(&e, &mut series),
-                _ => {}
-            },
+            Ok(Event::Empty(e)) => {
+                if local_name(e.name().as_ref()) == "meta" {
+                    read_meta_attrs(&e, &mut series);
+                }
+            }
             Ok(Event::Text(t)) => {
                 if current.is_some() {
                     text_buf.push_str(&t.xml10_content());
@@ -183,7 +190,9 @@ pub fn parse_calibre_opf(xml: &str) -> Option<BookMeta> {
             Ok(Event::End(e)) => {
                 let qname = e.name().as_ref().to_string();
                 let local = local_name(&qname);
-                if current.is_some() && (local == "title" || local == "creator" || local == "subject") {
+                if current.is_some()
+                    && (local == "title" || local == "creator" || local == "subject")
+                {
                     let which = current.take();
                     let trimmed = text_buf.trim().to_string();
                     if !trimmed.is_empty() {

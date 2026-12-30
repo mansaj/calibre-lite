@@ -66,7 +66,9 @@ impl HttpClient for PreviewHttp {
 }
 
 fn tiny_png() -> Vec<u8> {
-    vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D]
+    vec![
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D,
+    ]
 }
 
 const OL_WITH_COVER: &str = r#"{
@@ -105,17 +107,29 @@ fn google_books_thumbnail_is_upgraded_to_https() {
 
 #[test]
 fn fetch_inlines_a_small_cover_preview_as_a_data_url() {
-    let http = PreviewHttp { ol: OL_WITH_COVER, png: tiny_png() };
+    let http = PreviewHttp {
+        ol: OL_WITH_COVER,
+        png: tiny_png(),
+    };
     let found = fetch_candidates(&meta(), &http).unwrap();
     assert_eq!(found.len(), 2);
-    let preview = found[0].cover_preview.as_deref().expect("preview for covered candidate");
-    assert!(preview.starts_with("data:image/png;base64,"), "got {preview}");
+    let preview = found[0]
+        .cover_preview
+        .as_deref()
+        .expect("preview for covered candidate");
+    assert!(
+        preview.starts_with("data:image/png;base64,"),
+        "got {preview}"
+    );
     assert!(found[1].cover_preview.is_none());
 }
 
 #[test]
 fn a_failed_preview_never_fails_the_fetch() {
-    let http = PreviewHttp { ol: OL_WITH_COVER, png: vec![] };
+    let http = PreviewHttp {
+        ol: OL_WITH_COVER,
+        png: vec![],
+    };
     let found = fetch_candidates(&meta(), &http).unwrap();
     assert_eq!(found.len(), 2);
     assert!(found[0].cover_preview.is_none());

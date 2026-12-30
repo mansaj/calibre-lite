@@ -60,10 +60,17 @@ fn apply_cover_replaces_and_rejects_bad_bytes() {
     assert!(dir.join("cover.jpg").is_file());
     assert!(!dir.join("cover.png").exists());
 
-    let bad = lib.apply_cover(&book.id, b"<html>not an image</html>").unwrap_err();
+    let bad = lib
+        .apply_cover(&book.id, b"<html>not an image</html>")
+        .unwrap_err();
     assert!(matches!(bad, CoreError::Metadata(_)));
     assert_eq!(
-        lib.get_book(&book.id).unwrap().unwrap().meta.cover.as_deref(),
+        lib.get_book(&book.id)
+            .unwrap()
+            .unwrap()
+            .meta
+            .cover
+            .as_deref(),
         Some("cover.jpg")
     );
 
@@ -85,7 +92,11 @@ fn apply_cover_replaces_and_rejects_bad_bytes() {
 fn make_calibre_library(root: &Path) {
     let book_dir = root.join("Ada Author").join("The Sample Book (1)");
     fs::create_dir_all(&book_dir).unwrap();
-    fs::copy(fixture("sample.epub"), book_dir.join("The Sample Book - Ada Author.epub")).unwrap();
+    fs::copy(
+        fixture("sample.epub"),
+        book_dir.join("The Sample Book - Ada Author.epub"),
+    )
+    .unwrap();
     fs::write(book_dir.join("cover.png"), tiny_png()).unwrap();
     fs::write(
         book_dir.join("metadata.opf"),
@@ -200,11 +211,16 @@ fn find_duplicates_by_title_and_by_file_then_merge() {
         .into_iter()
         .find(|b| b.id != doc_book)
         .unwrap();
-    let merged = lib.merge_books(&keep.id, &[doc_book.clone()]).unwrap();
+    let merged = lib
+        .merge_books(&keep.id, std::slice::from_ref(&doc_book))
+        .unwrap();
     assert_eq!(merged.meta.series.as_deref(), Some("Merged Saga"));
     assert_eq!(merged.meta.tag.as_deref(), Some("merged-tag"));
     let exts: Vec<&str> = merged.formats.iter().map(|f| f.ext.as_str()).collect();
-    assert!(exts.contains(&"epub") && exts.contains(&"docx"), "formats: {exts:?}");
+    assert!(
+        exts.contains(&"epub") && exts.contains(&"docx"),
+        "formats: {exts:?}"
+    );
     assert_eq!(lib.list_books().unwrap().len(), 1);
     assert!(lib.find_duplicates().unwrap().is_empty());
     let trash = lib.root().join(".calibre-lite/trash");
@@ -212,7 +228,8 @@ fn find_duplicates_by_title_and_by_file_then_merge() {
 
     // Merge validation.
     assert!(matches!(
-        lib.merge_books(&keep.id, &[keep.id.clone()]).unwrap_err(),
+        lib.merge_books(&keep.id, std::slice::from_ref(&keep.id))
+            .unwrap_err(),
         CoreError::InvalidLibrary(_)
     ));
     assert!(matches!(
@@ -226,7 +243,7 @@ fn find_duplicates_by_identical_file_bytes() {
     let tmp = TempDir::new().unwrap();
     let mut lib = open_lib(&tmp);
     let txt = copy_fixture("sample.txt", tmp.path());
-    lib.import_files(&[txt.clone()]).unwrap();
+    lib.import_files(std::slice::from_ref(&txt)).unwrap();
     let first = lib.list_books().unwrap().remove(0);
     // Rename it so a second import of the same bytes becomes a separate entry.
     lib.update_meta(
@@ -268,7 +285,10 @@ fn kindle_volume_detection_and_usb_copy() {
     let src = copy_fixture("sample.epub", tmp.path().join("in").as_path());
     let dest = send_file_to_kindle(&device, &src, "epub").unwrap();
     assert!(Path::new(&dest).is_file());
-    assert_eq!(Path::new(&dest).parent().unwrap(), Path::new(&device.documents));
+    assert_eq!(
+        Path::new(&dest).parent().unwrap(),
+        Path::new(&device.documents)
+    );
 
     // Same file again: idempotent success.
     assert_eq!(send_file_to_kindle(&device, &src, "epub").unwrap(), dest);
@@ -324,7 +344,10 @@ fn convert_epub_to_mobi_produces_a_readable_mobi() {
     );
     let text_len = parsed.metadata.palmdoc.text_length as usize;
     assert!(text_len > 20, "text_length: {text_len}");
-    assert!(!parsed.image_records().is_empty(), "cover image record present");
+    assert!(
+        !parsed.image_records().is_empty(),
+        "cover image record present"
+    );
     // The crate's content helper drops the last text record, so check the HTML in the
     // raw file instead.
     let raw = fs::read(&mobi_path).unwrap();

@@ -26,6 +26,42 @@ export interface Candidate {
   author: string;
   year?: number | null;
   source: string;
+  cover_url?: string | null;
+  cover_preview?: string | null;
+}
+
+export interface ImportOutcome {
+  books: Book[];
+  auto_fetched: number;
+}
+
+export interface CalibreOutcome {
+  books: Book[];
+  imported: number;
+  skipped: number;
+  auto_fetched: number;
+}
+
+export interface ApplyOutcome {
+  book: Book;
+  cover_applied: boolean;
+  cover_error?: string | null;
+}
+
+export interface DuplicateGroup {
+  reason: string;
+  books: Book[];
+}
+
+export interface KindleDevice {
+  name: string;
+  root: string;
+  documents: string;
+}
+
+export interface AppSettingsView {
+  auto_fetch_metadata: boolean;
+  watch_folder?: string | null;
 }
 
 export interface KindleSettings {

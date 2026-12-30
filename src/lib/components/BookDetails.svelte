@@ -9,6 +9,8 @@
     onedit,
     onfetch,
     onsend,
+    onsendusb,
+    onconvert,
     onremove,
   }: {
     book: Book;
@@ -17,6 +19,8 @@
     onedit: (book: Book) => void;
     onfetch: (book: Book) => void;
     onsend: (book: Book, ext: string) => void;
+    onsendusb: (book: Book, ext: string) => void;
+    onconvert: (book: Book) => void;
     onremove: (ids: string[]) => void;
   } = $props();
 
@@ -52,6 +56,12 @@
     <button onclick={() => onedit(book)}>Edit</button>
     <button onclick={() => onfetch(book)}>Fetch metadata</button>
     <button class="primary" onclick={() => onsend(book, sendExt)}>Send to Kindle</button>
+    <button disabled={!sendExt} onclick={() => sendExt && onsendusb(book, sendExt)}>
+      Send via USB
+    </button>
+    <button disabled={!book.formats.some((f) => f.ext === "epub")} onclick={() => onconvert(book)}>
+      Convert for Kindle (MOBI)
+    </button>
     <button onclick={() => onremove([book.id])}>Remove</button>
   </div>
 </section>

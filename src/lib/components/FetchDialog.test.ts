@@ -24,7 +24,7 @@ describe("FetchDialog", () => {
     expect(screen.getByText("Another Candidate")).toBeTruthy();
     expect(screen.getByText(/Someone Else/)).toBeTruthy();
     await fireEvent.click(screen.getAllByText("Use this")[1]);
-    await waitFor(() => expect(onapply).toHaveBeenCalledWith(candidates[1]));
+    await waitFor(() => expect(onapply).toHaveBeenCalledWith(candidates[1], true));
   });
 
   it("shows a loading line while searching", () => {

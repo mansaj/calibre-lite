@@ -1,16 +1,25 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import * as api from "./lib/api";
-  import { type Book, type Candidate, type KindleSettings, type KindleSettingsView, type MetaPatch } from "./lib/filter";
+  import {
+    type Book,
+    type Candidate,
+    type DuplicateGroup,
+    type KindleSettings,
+    type KindleSettingsView,
+    type MetaPatch,
+  } from "./lib/filter";
   import { applyView, availableFacets, type SortDir, type SortKey } from "./lib/library";
   import { pickDirectory, pickFiles } from "./lib/dialog";
-  import { onFileDrop } from "./lib/events";
+  import { onFileDrop, onLibraryChanged } from "./lib/events";
   import BookCard from "./lib/components/BookCard.svelte";
   import SearchBar from "./lib/components/SearchBar.svelte";
   import EmptyState from "./lib/components/EmptyState.svelte";
   import EditDialog from "./lib/components/EditDialog.svelte";
   import FetchDialog from "./lib/components/FetchDialog.svelte";
   import KindleSettingsSheet from "./lib/components/KindleSettingsSheet.svelte";
+  import SettingsSheet from "./lib/components/SettingsSheet.svelte";
+  import DuplicatesDialog from "./lib/components/DuplicatesDialog.svelte";
   import SelectionToolbar from "./lib/components/SelectionToolbar.svelte";
   import SortFilterBar from "./lib/components/SortFilterBar.svelte";
   import ConfirmRemoveDialog from "./lib/components/ConfirmRemoveDialog.svelte";
@@ -33,6 +42,11 @@
   let fetchError = $state<string | null>(null);
   let settingsView = $state<KindleSettingsView | null>(null);
   let showSettings = $state(false);
+  let showAppSettings = $state(false);
+  let showDuplicates = $state(false);
+  let duplicateGroups = $state<DuplicateGroup[]>([]);
+  let duplicateLoading = $state(false);
+  let duplicateError = $state<string | null>(null);
   let sendingId = $state<string | null>(null);
   let pendingSend = $state<{ book: Book; ext: string } | null>(null);
 
@@ -58,13 +72,26 @@
 
   onMount(() => {
     void load();
-    let unlisten: (() => void) | undefined;
+    let unlistenDrop: (() => void) | undefined;
+    let unlistenWatch: (() => void) | undefined;
     void onFileDrop((paths) => {
       void importPaths(paths);
     }).then((u) => {
-      unlisten = u;
+      unlistenDrop = u;
     });
-    return () => unlisten?.();
+    void onLibraryChanged((payload) => {
+      if (Array.isArray(payload)) {
+        replaceBooks(payload as Book[]);
+        void loadCovers();
+        notice = "New books arrived from the watch folder.";
+      }
+    }).then((u) => {
+      unlistenWatch = u;
+    });
+    return () => {
+      unlistenDrop?.();
+      unlistenWatch?.();
+    };
   });
 
   function replaceBooks(next: Book[]) {
@@ -113,8 +140,9 @@
     }
   }
 
-  async function chooseLibrary() {
+  async function startNewLibrary() {
     error = null;
+    notice = null;
     try {
       const dir = await pickDirectory();
       if (!dir) {
@@ -128,6 +156,45 @@
     }
   }
 
+  async function importFromCalibre() {
+    error = null;
+    notice = null;
+    try {
+      const calibre = await pickDirectory();
+      if (!calibre) {
+        return;
+      }
+      const destination = await pickDirectory();
+      if (!destination) {
+        return;
+      }
+      const outcome = await api.importCalibre(calibre, destination);
+      libraryPath = destination;
+      replaceBooks(outcome.books);
+      await loadCovers();
+      const parts = [
+        `Imported ${outcome.imported} book${outcome.imported === 1 ? "" : "s"} from calibre`,
+      ];
+      if (outcome.auto_fetched > 0) {
+        parts.push(`filled in metadata for ${outcome.auto_fetched}`);
+      }
+      if (outcome.skipped > 0) {
+        parts.push(`${outcome.skipped} skipped`);
+      }
+      notice = `${parts.join(", ")}.`;
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
+  function importNotice(prefix: string, fileCount: number, autoFetched: number) {
+    let text = `${prefix} ${fileCount} file${fileCount === 1 ? "" : "s"}.`;
+    if (autoFetched > 0) {
+      text += ` Filled in metadata for ${autoFetched} book${autoFetched === 1 ? "" : "s"}.`;
+    }
+    return text;
+  }
+
   async function importPaths(paths: string[]) {
     error = null;
     notice = null;
@@ -135,9 +202,10 @@
       return;
     }
     try {
-      replaceBooks(await api.importFiles(paths));
+      const outcome = await api.importFiles(paths);
+      replaceBooks(outcome.books);
       await loadCovers();
-      notice = `Imported ${paths.length} file${paths.length === 1 ? "" : "s"}.`;
+      notice = importNotice("Imported", paths.length, outcome.auto_fetched);
     } catch (e) {
       // A failed file can still leave earlier files imported; refresh then report.
       await refreshBooks();
@@ -164,9 +232,10 @@
       if (!dir) {
         return;
       }
-      replaceBooks(await api.importFolder(dir));
+      const outcome = await api.importFolder(dir);
+      replaceBooks(outcome.books);
       await loadCovers();
-      notice = "Imported books from the folder.";
+      notice = importNotice("Imported books from the folder;", 0, outcome.auto_fetched);
     } catch (e) {
       await refreshBooks();
       error = String(e);
@@ -273,16 +342,33 @@
     }
   }
 
-  async function applyCandidate(candidate: Candidate) {
+  async function applyCandidate(candidate: Candidate, replaceCover: boolean) {
     if (!fetching) {
       return;
     }
+    const id = fetching.id;
     try {
-      const updated = await api.updateBook(fetching.id, {
-        title: candidate.title,
-        author: candidate.author,
-      });
-      replaceBooks(books.map((b) => (b.id === updated.id ? updated : b)));
+      const outcome = await api.applyCandidate(id, candidate, replaceCover);
+      replaceBooks(books.map((b) => (b.id === outcome.book.id ? outcome.book : b)));
+      try {
+        const url = await api.coverDataUrl(id);
+        if (url) {
+          covers = { ...covers, [id]: url };
+        } else {
+          const next = { ...covers };
+          delete next[id];
+          covers = next;
+        }
+      } catch {
+        // Cover refresh failure is not fatal.
+      }
+      if (outcome.cover_error) {
+        notice = `Metadata updated; cover skipped (${outcome.cover_error})`;
+      } else {
+        notice = outcome.cover_applied
+          ? "Metadata and cover updated."
+          : "Metadata updated.";
+      }
       fetching = null;
     } catch (e) {
       fetchError = String(e);
@@ -330,6 +416,55 @@
     }
   }
 
+  async function sendUsb(book: Book, ext: string) {
+    error = null;
+    notice = null;
+    try {
+      const dest = await api.sendToKindleUsb(book.id, ext);
+      notice = `Copied “${book.meta.title}” to your Kindle (${dest}).`;
+    } catch (e) {
+      error = `USB send failed: ${String(e)}`;
+    }
+  }
+
+  async function convertKindle(book: Book) {
+    error = null;
+    notice = null;
+    try {
+      const updated = await api.convertToKindle(book.id);
+      replaceBooks(books.map((b) => (b.id === updated.id ? updated : b)));
+      notice = `Converted “${book.meta.title}” to MOBI.`;
+    } catch (e) {
+      error = `Conversion failed: ${String(e)}`;
+    }
+  }
+
+  async function openDuplicates() {
+    showDuplicates = true;
+    duplicateLoading = true;
+    duplicateError = null;
+    duplicateGroups = [];
+    try {
+      duplicateGroups = await api.findDuplicates();
+    } catch (e) {
+      duplicateError = String(e);
+    } finally {
+      duplicateLoading = false;
+    }
+  }
+
+  async function mergeDuplicates(keepId: string, mergeIds: string[]) {
+    duplicateError = null;
+    try {
+      await api.mergeBooks(keepId, mergeIds);
+      replaceBooks(await api.listBooks());
+      duplicateGroups = await api.findDuplicates();
+      notice = "Merged duplicate entries.";
+    } catch (e) {
+      duplicateError = String(e);
+    }
+  }
+
   async function saveKindleSettings(settings: KindleSettings, password: string | null) {
     await api.saveKindleSettings(settings, password);
     settingsView = await api.getKindleSettings();
@@ -347,6 +482,13 @@
     showSettings = false;
     pendingSend = null;
   }
+
+  function onWatchChange(nextBooks: Book[] | null) {
+    if (nextBooks) {
+      replaceBooks(nextBooks);
+      void loadCovers();
+    }
+  }
 </script>
 
 <svelte:window onkeydown={onKeydown} />
@@ -358,6 +500,8 @@
       <SearchBar bind:query />
       <button onclick={importBooks}>Import books</button>
       <button onclick={importFolder}>Import folder</button>
+      <button onclick={openDuplicates}>Find duplicates</button>
+      <button onclick={() => (showAppSettings = true)}>Settings</button>
     {/if}
   </header>
 
@@ -372,9 +516,21 @@
     <p class="loading">Opening your library…</p>
   {:else if !libraryPath}
     <section class="setup" data-testid="setup">
-      <h2>Choose your library folder</h2>
-      <p>Books you import are copied into this folder as ordinary files.</p>
-      <button class="primary" onclick={chooseLibrary}>Choose library folder</button>
+      <h2>Set up your library</h2>
+      <p class="hint">Two ways to begin. Both keep your books as ordinary files on disk.</p>
+      <div class="setup-paths">
+        <button class="path-card" data-testid="path-calibre" onclick={importFromCalibre}>
+          <h3>Import from Calibre</h3>
+          <p>
+            Choose your existing calibre library folder. Books, covers, series and tags are
+            copied into a new Calibre Lite library.
+          </p>
+        </button>
+        <button class="path-card" data-testid="path-new" onclick={startNewLibrary}>
+          <h3>Start a new library</h3>
+          <p>Choose an empty folder and add books as you go.</p>
+        </button>
+      </div>
     </section>
   {:else if books.length === 0}
     <EmptyState onImport={importBooks} onImportFolder={importFolder} />
@@ -430,6 +586,8 @@
               onedit={(b) => (editing = b)}
               onfetch={startFetch}
               onsend={beginSend}
+              onsendusb={sendUsb}
+              onconvert={convertKindle}
               onremove={(ids) => openRemove(ids)}
             />
           </aside>
@@ -457,6 +615,18 @@
       onsave={saveKindleSettings}
       ontest={testConnection}
       onclose={closeSettings}
+    />
+  {/if}
+  {#if showAppSettings}
+    <SettingsSheet onclose={() => (showAppSettings = false)} onwatch={onWatchChange} />
+  {/if}
+  {#if showDuplicates}
+    <DuplicatesDialog
+      groups={duplicateGroups}
+      loading={duplicateLoading}
+      error={duplicateError}
+      onmerge={mergeDuplicates}
+      onclose={() => (showDuplicates = false)}
     />
   {/if}
   {#if removingIds}

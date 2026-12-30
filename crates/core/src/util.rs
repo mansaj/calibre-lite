@@ -180,6 +180,32 @@ pub fn resolve_zip_href(opf_path: &str, href: &str) -> String {
     parts.join("/")
 }
 
+/// Detect an image type from magic bytes and return its file extension.
+pub fn image_ext(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() < 12 {
+        return None;
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpg")
+    } else if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("png")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("gif")
+    } else if bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        Some("webp")
+    } else {
+        None
+    }
+}
+
+/// File name without its extension (the stem used to name derived files).
+pub fn file_stem(filename: &str) -> String {
+    match filename.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => stem.to_string(),
+        _ => filename.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,31 +252,5 @@ mod tests {
         assert!(is_cover_filename("Cover.JPG"));
         assert!(!is_cover_filename("cover.txt"));
         assert!(!is_cover_filename("discover.png"));
-    }
-}
-
-/// Detect an image type from magic bytes and return its file extension.
-pub fn image_ext(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.len() < 12 {
-        return None;
-    }
-    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some("jpg")
-    } else if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
-        Some("png")
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        Some("gif")
-    } else if bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
-        Some("webp")
-    } else {
-        None
-    }
-}
-
-/// File name without its extension (the stem used to name derived files).
-pub fn file_stem(filename: &str) -> String {
-    match filename.rsplit_once('.') {
-        Some((stem, _)) if !stem.is_empty() => stem.to_string(),
-        _ => filename.to_string(),
     }
 }

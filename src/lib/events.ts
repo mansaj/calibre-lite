@@ -19,3 +19,16 @@ export async function onFileDrop(
     return () => {};
   }
 }
+
+// Subscribe to library changes pushed by the watch-folder poller.
+export async function onLibraryChanged(
+  callback: (books: unknown) => void,
+): Promise<UnlistenFn> {
+  try {
+    return await listen<unknown>("library-changed", (event) => {
+      callback(event.payload);
+    });
+  } catch {
+    return () => {};
+  }
+}

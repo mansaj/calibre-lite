@@ -89,7 +89,10 @@ struct Harness {
 }
 
 fn harness() -> Harness {
-    harness_with_http(Box::new(MockHttp { ol: OL_JSON, bytes: None }))
+    harness_with_http(Box::new(MockHttp {
+        ol: OL_JSON,
+        bytes: None,
+    }))
 }
 
 fn harness_with_http(http: Box<dyn HttpClient + Send + Sync>) -> Harness {
@@ -342,7 +345,10 @@ fn set_library_rebuilds_an_empty_index_from_existing_books() {
     let service = Service::with_parts(
         SettingsStore::in_memory().unwrap(),
         Box::new(MemorySecrets::default()),
-        Box::new(MockHttp { ol: OL_JSON, bytes: None }),
+        Box::new(MockHttp {
+            ol: OL_JSON,
+            bytes: None,
+        }),
         Box::new(RecordingFactory {
             sent: Arc::new(Mutex::new(Vec::new())),
             test_calls: Arc::new(Mutex::new(0)),
@@ -369,7 +375,11 @@ fn import_folder_scans_nested_folders_and_skips_non_books() {
     std::fs::write(src.join("shelf/ignore.jpg"), b"not a book").unwrap();
     std::fs::write(src.join("shelf/ignore.xyz"), b"not a book").unwrap();
 
-    let books = h.service.import_folder(src.to_str().unwrap()).unwrap().books;
+    let books = h
+        .service
+        .import_folder(src.to_str().unwrap())
+        .unwrap()
+        .books;
     assert_eq!(books.len(), 2, "two books imported from the folder");
 }
 
@@ -480,7 +490,11 @@ fn apply_candidate_applies_text_and_cover() {
     }));
     let library = h.tmp.path().join("library");
     h.service.set_library(library.to_str().unwrap()).unwrap();
-    let books = h.service.import_files(&[fixture("sample.epub")]).unwrap().books;
+    let books = h
+        .service
+        .import_files(&[fixture("sample.epub")])
+        .unwrap()
+        .books;
     let id = books[0].id.clone();
 
     let candidates = h.service.fetch_metadata(&id).unwrap();
@@ -496,7 +510,10 @@ fn apply_candidate_applies_text_and_cover() {
         .unwrap_or("")
         .starts_with("data:image/png;base64,"));
 
-    let outcome = h.service.apply_candidate(&id, candidate.clone(), true).unwrap();
+    let outcome = h
+        .service
+        .apply_candidate(&id, candidate.clone(), true)
+        .unwrap();
     assert!(outcome.cover_applied);
     assert!(outcome.cover_error.is_none());
     assert_eq!(outcome.book.meta.title, "The Sample Book");
@@ -521,7 +538,11 @@ fn apply_candidate_keeps_text_when_the_cover_fails() {
     }));
     let library = h.tmp.path().join("library");
     h.service.set_library(library.to_str().unwrap()).unwrap();
-    let books = h.service.import_files(&[fixture("sample.epub")]).unwrap().books;
+    let books = h
+        .service
+        .import_files(&[fixture("sample.epub")])
+        .unwrap()
+        .books;
     let id = books[0].id.clone();
     let candidate = h.service.fetch_metadata(&id).unwrap().remove(0);
 
@@ -623,7 +644,13 @@ fn find_duplicates_and_merge_through_the_service() {
         .unwrap();
     let groups = h.service.find_duplicates().unwrap();
     assert_eq!(groups.len(), 1);
-    let keep = groups[0].books.iter().find(|b| b.id != doc).unwrap().id.clone();
+    let keep = groups[0]
+        .books
+        .iter()
+        .find(|b| b.id != doc)
+        .unwrap()
+        .id
+        .clone();
     let merged = h.service.merge_books(&keep, &[doc]).unwrap();
     assert!(merged.formats.len() >= 2);
     assert!(h.service.find_duplicates().unwrap().is_empty());
@@ -673,7 +700,11 @@ fn convert_to_kindle_attaches_a_mobi_format() {
     let h = harness();
     let library = h.tmp.path().join("library");
     h.service.set_library(library.to_str().unwrap()).unwrap();
-    let books = h.service.import_files(&[fixture("sample.epub")]).unwrap().books;
+    let books = h
+        .service
+        .import_files(&[fixture("sample.epub")])
+        .unwrap()
+        .books;
     let book = h.service.convert_to_kindle(&books[0].id).unwrap();
     assert!(book.formats.iter().any(|f| f.ext == "mobi"));
     let path = PathBuf::from(library.to_str().unwrap())
@@ -687,7 +718,11 @@ fn usb_send_validates_format_and_file_presence() {
     let h = harness();
     let library = h.tmp.path().join("library");
     h.service.set_library(library.to_str().unwrap()).unwrap();
-    let books = h.service.import_files(&[fixture("sample.txt")]).unwrap().books;
+    let books = h
+        .service
+        .import_files(&[fixture("sample.txt")])
+        .unwrap()
+        .books;
     let id = books[0].id.clone();
     let err = h.service.send_to_kindle_usb(&id, "exe").unwrap_err();
     assert!(matches!(err, CoreError::UnsupportedFormat(_)));
