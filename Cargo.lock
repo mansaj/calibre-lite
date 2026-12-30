@@ -437,7 +437,7 @@ dependencies = [
 
 [[package]]
 name = "calibre-lite"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "base64 0.22.1",
  "calibre-lite-core",
@@ -453,7 +453,7 @@ dependencies = [
 
 [[package]]
 name = "calibre-lite-core"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "base64 0.22.1",
  "keyring",

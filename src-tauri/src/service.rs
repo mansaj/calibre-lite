@@ -7,7 +7,7 @@ use calibre_lite_core::duplicates::DuplicateGroup;
 use calibre_lite_core::kindle::{self, Mailer, SmtpMailer};
 use calibre_lite_core::metadata_fetch::{self, HttpClient, UreqClient};
 use calibre_lite_core::settings::{KeyringSecrets, SecretStore, SettingsStore};
-use calibre_lite_core::usb::{self, KindleDevice};
+use calibre_lite_core::usb;
 use calibre_lite_core::{
     AppSettings, Book, Candidate, CoreError, KindleSettings, Library, MetaPatch,
 };
@@ -95,12 +95,9 @@ impl Service {
             library,
         );
         service.watch_seen_path = Some(config_dir.join("watch-seen.json"));
-        if !service.load_watch_seen() {
-            // First launch after this version: remember current files so a restart
-            // does not re-import books the user already edited.
-            let _ = service.remember_watch_files();
-            let _ = service.save_watch_seen();
-        }
+        // A missing seen file leaves the map empty on purpose: files currently in
+        // the watch folder are imported/merged instead of silently ignored.
+        let _ = service.load_watch_seen();
         Ok(service)
     }
 
@@ -302,14 +299,18 @@ impl Service {
                 "choose a library folder outside the calibre library folder".into(),
             ));
         }
-        if calibre_lite_core::calibre::scan(&source)?.is_empty() {
+        if !calibre_lite_core::calibre::contains_books(&source)? {
             return Err(CoreError::Metadata(
                 "no books found in that calibre folder — is it your calibre library?".to_string(),
             ));
         }
+        let dest_existed = dest_path.exists();
         let mut library = Library::open(library_path)?;
         let result = library.import_calibre(&source)?;
         if result.imported == 0 {
+            if !dest_existed {
+                let _ = std::fs::remove_dir_all(library_path);
+            }
             return Err(CoreError::Metadata(format!(
                 "no books could be imported from that calibre folder ({} skipped)",
                 result.skipped
@@ -476,29 +477,6 @@ impl Service {
         Ok(())
     }
 
-    /// Record the current watch-folder files without importing them.
-    fn remember_watch_files(&self) -> Result<(), CoreError> {
-        let Some(folder) = self.settings()?.watch_folder else {
-            return Ok(());
-        };
-        let root = PathBuf::from(&folder);
-        if !root.is_dir() {
-            return Ok(());
-        }
-        let mut files = Vec::new();
-        collect_book_files(&root, &mut files, 8)?;
-        let mut seen = self
-            .watch_seen
-            .lock()
-            .map_err(|_| CoreError::InvalidLibrary("watch lock poisoned".into()))?;
-        for path in files {
-            if let Some(key) = file_fingerprint(&path) {
-                seen.insert(path, key);
-            }
-        }
-        Ok(())
-    }
-
     /// Poll the watched folder; imports new or changed files and returns the new list.
     pub fn watch_poll(&self) -> Result<Option<Vec<Book>>, CoreError> {
         let Some(folder) = self.settings()?.watch_folder else {
@@ -511,7 +489,6 @@ impl Service {
         let mut files = Vec::new();
         collect_book_files(&root, &mut files, 8)?;
         files.sort();
-        let mut new_paths: Vec<String> = Vec::new();
         let mut pending: Vec<(PathBuf, (u64, u64))> = Vec::new();
         {
             let seen = self
@@ -523,22 +500,42 @@ impl Service {
                     continue;
                 };
                 if seen.get(&path) != Some(&key) {
-                    new_paths.push(path.to_string_lossy().into_owned());
                     pending.push((path, key));
                 }
             }
         }
-        if new_paths.is_empty() {
+        if pending.is_empty() {
             return Ok(None);
         }
-        let outcome = self.import_files(&new_paths)?;
-        if let Ok(mut seen) = self.watch_seen.lock() {
-            for (path, key) in pending {
-                seen.insert(path, key);
+        // Import one file at a time so a bad file cannot block the others; only
+        // successfully imported files are marked seen, failures are retried next poll.
+        let mut succeeded = false;
+        let mut last_error: Option<CoreError> = None;
+        let mut mark: Vec<(PathBuf, (u64, u64))> = Vec::new();
+        for (path, key) in pending {
+            match self.import_files(&[path.to_string_lossy().into_owned()]) {
+                Ok(_) => {
+                    succeeded = true;
+                    mark.push((path, key));
+                }
+                Err(e) => last_error = Some(e),
             }
         }
-        let _ = self.save_watch_seen();
-        Ok(Some(outcome.books))
+        if !mark.is_empty() {
+            if let Ok(mut seen) = self.watch_seen.lock() {
+                for (path, key) in mark {
+                    seen.insert(path, key);
+                }
+            }
+            let _ = self.save_watch_seen();
+        }
+        if succeeded {
+            Ok(Some(self.list_books()?))
+        } else if let Some(e) = last_error {
+            Err(e)
+        } else {
+            Ok(None)
+        }
     }
 
     /// Duplicate groups in the open library.
@@ -549,11 +546,6 @@ impl Service {
     /// Merge books into `keep_id` (formats, cover, empty series/tag filled; merged go to trash).
     pub fn merge_books(&self, keep_id: &str, merge_ids: &[String]) -> Result<Book, CoreError> {
         self.with_library(|lib| lib.merge_books(keep_id, merge_ids))
-    }
-
-    /// Kindles currently mounted over USB.
-    pub fn list_kindle_devices(&self) -> Vec<KindleDevice> {
-        usb::find_kindle_volumes()
     }
 
     /// Copy a book's format to a USB-connected Kindle's documents folder.

@@ -447,6 +447,29 @@ impl Library {
             }
             x
         }
+        fn union(
+            parent: &mut [usize],
+            reasons: &mut [&'static str],
+            x: usize,
+            y: usize,
+            label: &'static str,
+        ) {
+            let (a, b) = (find(parent, x), find(parent, y));
+            if a == b {
+                return;
+            }
+            parent[a] = b;
+            let merged = if reasons[a] == "same file" || reasons[b] == "same file" {
+                "same file"
+            } else if !reasons[b].is_empty() {
+                reasons[b]
+            } else if !reasons[a].is_empty() {
+                reasons[a]
+            } else {
+                label
+            };
+            reasons[b] = merged;
+        }
         let mut reasons: Vec<&'static str> = vec![""; n];
 
         let mut hashes: HashMap<String, usize> = HashMap::new();
@@ -471,11 +494,7 @@ impl Library {
             for (i, path) in files {
                 if let Ok(hash) = hash_file(&path) {
                     if let Some(&j) = hashes.get(&hash) {
-                        let (a, b) = (find(&mut parent, i), find(&mut parent, j));
-                        if a != b {
-                            parent[a] = b;
-                            reasons[b] = "same file";
-                        }
+                        union(&mut parent, &mut reasons, i, j, "same file");
                     } else {
                         hashes.insert(hash, i);
                     }
@@ -494,13 +513,7 @@ impl Library {
                 for b in (a + 1)..indices.len() {
                     let (i, j) = (indices[a], indices[b]);
                     if compatible(&books[i], &books[j]) {
-                        let (x, y) = (find(&mut parent, i), find(&mut parent, j));
-                        if x != y {
-                            parent[x] = y;
-                            if reasons[y].is_empty() {
-                                reasons[y] = "same title";
-                            }
-                        }
+                        union(&mut parent, &mut reasons, i, j, "same title");
                     }
                 }
             }
@@ -517,10 +530,11 @@ impl Library {
             if members.len() < 2 {
                 continue;
             }
-            let reason = if reasons[find(&mut parent, root)].is_empty() {
+            let final_root = find(&mut parent, root);
+            let reason = if reasons[final_root].is_empty() {
                 "same title".to_string()
             } else {
-                reasons[find(&mut parent, root)].to_string()
+                reasons[final_root].to_string()
             };
             out.push(DuplicateGroup {
                 reason,
@@ -700,8 +714,8 @@ impl Library {
 
     /// Rebuild the SQLite index from the library folders and sidecars.
     pub fn rebuild_index(&mut self) -> Result<Vec<Book>> {
-        self.index.clear()?;
         if !self.root.is_dir() {
+            self.index.replace_all(&[])?;
             return Ok(Vec::new());
         }
         let mut books = Vec::new();
@@ -719,10 +733,10 @@ impl Library {
                 continue;
             }
             if let Ok(Some(book)) = self.load_book_dir(&path, name) {
-                self.index.upsert_book(&book)?;
                 books.push(book);
             }
         }
+        self.index.replace_all(&books)?;
         books.sort_by(|a, b| {
             a.meta
                 .title

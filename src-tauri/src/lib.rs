@@ -3,7 +3,6 @@
 pub mod service;
 
 use calibre_lite_core::duplicates::DuplicateGroup;
-use calibre_lite_core::usb::KindleDevice;
 use calibre_lite_core::{AppSettings, Book, Candidate, CoreError, KindleSettings, MetaPatch};
 use serde::Serialize;
 use service::{ApplyOutcome, CalibreOutcome, ImportOutcome, Service};
@@ -174,12 +173,6 @@ async fn merge_books(
         .map_err(err)
 }
 
-/// Kindles mounted over USB.
-#[tauri::command]
-fn list_kindle_devices(state: Svc<'_>) -> Vec<KindleDevice> {
-    state.list_kindle_devices()
-}
-
 /// Copy a book's file to a USB-connected Kindle.
 #[tauri::command]
 async fn send_to_kindle_usb(state: Svc<'_>, id: String, ext: String) -> Result<String, String> {
@@ -331,7 +324,6 @@ pub fn run() {
             import_calibre,
             find_duplicates,
             merge_books,
-            list_kindle_devices,
             send_to_kindle_usb,
             convert_to_kindle,
             fetch_metadata,

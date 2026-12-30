@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.3.3 — 2026-12-29
+
+Review follow-up fixes.
+
+- **Watch folder**: files are imported one at a time, so one corrupt book can no longer
+  block or livelock the valid ones; only successfully imported files are marked seen.
+- **Watch folder seen state**: a missing `watch-seen.json` no longer skips the files already
+  sitting in the watched folder; they are imported (merged) once and recorded.
+- **EPUB→MOBI**: OPF hrefs are percent-decoded (chapters/images with spaces or non-ASCII names
+  convert now), and named HTML entities like `&nbsp;` are rewritten so a chapter no longer
+  truncates at the first one. Chapter XML entries are capped at 4 MB.
+- **Find duplicates**: group labels stay correct when groups merge (`same file` wins over
+  `same title`).
+- **Duplicates dialog**: the chosen "keep" book is keyed by the group, so a merge that shifts
+  the list can no longer send a stale id; Merge is disabled while running.
+- **Rebuild index** runs in one SQLite transaction.
+- **Import from Calibre**: source is checked with a cheap folder scan before the destination
+  is created (no double metadata/cover pass), and a destination created for an import that
+  ends up importing nothing is removed.
+- **Folder import notice** now reads "Imported books from the folder." instead of
+  "…; 0 files."; default calibre destination handles drive roots (`C:\`).
+- Removed the unused `list_kindle_devices` command (frontend already dropped it).
+- Tests: 97 Rust, 78 Vitest, all offline.
+
 ## 0.3.2 — 2026-12-29
 
 Bugfix release.

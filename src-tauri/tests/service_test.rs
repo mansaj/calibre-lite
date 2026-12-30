@@ -812,3 +812,32 @@ fn import_calibre_rejects_empty_folders_and_destinations_inside_the_source() {
         .unwrap_err();
     assert!(matches!(err, CoreError::InvalidLibrary(_)));
 }
+
+#[test]
+fn watch_folder_bad_file_does_not_block_valid_files() {
+    let h = harness();
+    let library = h.tmp.path().join("library");
+    h.service.set_library(library.to_str().unwrap()).unwrap();
+    let watched = h.tmp.path().join("inbox");
+    std::fs::create_dir_all(&watched).unwrap();
+    // Sorts before sample.txt; a batch import would abort on this file first.
+    std::fs::write(watched.join("a-corrupt.epub"), b"not a zip at all").unwrap();
+    std::fs::copy(fixture("sample.txt"), watched.join("sample.txt")).unwrap();
+
+    let books = h
+        .service
+        .set_watch_folder(Some(watched.to_string_lossy().into_owned()))
+        .unwrap();
+    assert_eq!(
+        books.len(),
+        1,
+        "valid book imported despite bad file sorting first"
+    );
+    assert!(books[0].meta.title.to_lowercase().contains("sample"));
+
+    // The bad file stays pending: it is retried (and errors) on the next poll, while
+    // the good file is not imported again.
+    let err = h.service.watch_poll().unwrap_err();
+    assert!(matches!(err, CoreError::Metadata(_) | CoreError::Io(_)));
+    assert_eq!(h.service.list_books().unwrap().len(), 1);
+}

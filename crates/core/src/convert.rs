@@ -7,6 +7,7 @@
 
 use crate::error::{CoreError, Result};
 use crate::metadata;
+use crate::util;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek};
@@ -262,6 +263,9 @@ fn dirname(path: &str) -> &str {
 
 fn resolve_path(base_dir: &str, href: &str) -> String {
     let href = href.split(['#', '?']).next().unwrap_or("");
+    // OPF hrefs are URI-encoded; zip entries are not.
+    let href = util::percent_decode(href);
+    let href = href.as_str();
     let joined = if href.starts_with('/') || base_dir.is_empty() {
         href.trim_start_matches('/').to_string()
     } else {
@@ -294,6 +298,8 @@ fn sanitize_xhtml<R: Read + Seek>(
     images: &mut Vec<Vec<u8>>,
     image_map: &mut HashMap<String, usize>,
 ) -> String {
+    let scrubbed = scrub_entities(source);
+    let source = scrubbed.as_str();
     let has_body = source.to_ascii_lowercase().contains("<body");
     let mut in_body = !has_body;
     let mut skip_depth = 0usize;
@@ -413,6 +419,96 @@ fn img_tag<R: Read + Seek>(
         idx
     };
     Some(format!("<img recindex=\"{:05}\"/>", index + 1))
+}
+
+/// Rewrite named HTML entities quick-xml does not know (`&nbsp;` etc.) into numeric form
+/// (or drop unknown ones) so a single entity cannot abort chapter parsing.
+fn scrub_entities(source: &str) -> String {
+    const MAP: &[(&str, &str)] = &[
+        ("nbsp", "&#160;"),
+        ("mdash", "&#8212;"),
+        ("ndash", "&#8211;"),
+        ("hellip", "&#8230;"),
+        ("lsquo", "&#8216;"),
+        ("rsquo", "&#8217;"),
+        ("ldquo", "&#8220;"),
+        ("rdquo", "&#8221;"),
+        ("bull", "&#8226;"),
+        ("middot", "&#183;"),
+        ("copy", "&#169;"),
+        ("reg", "&#174;"),
+        ("trade", "&#8482;"),
+        ("shy", "&#173;"),
+        ("laquo", "&#171;"),
+        ("raquo", "&#187;"),
+        ("deg", "&#176;"),
+        ("times", "&#215;"),
+        ("divide", "&#247;"),
+        ("eacute", "&#233;"),
+        ("egrave", "&#232;"),
+        ("aacute", "&#225;"),
+        ("agrave", "&#224;"),
+        ("ouml", "&#246;"),
+        ("uuml", "&#252;"),
+        ("auml", "&#228;"),
+        ("ntilde", "&#241;"),
+        ("ccedil", "&#231;"),
+        ("szlig", "&#223;"),
+        ("euro", "&#8364;"),
+        ("pound", "&#163;"),
+        ("cent", "&#162;"),
+        ("frac12", "&#189;"),
+        ("frac14", "&#188;"),
+        ("sup2", "&#178;"),
+        ("ensp", "&#8194;"),
+        ("emsp", "&#8195;"),
+        ("thinsp", "&#8201;"),
+        ("zwj", ""),
+        ("zwnj", ""),
+    ];
+    if !source.contains('&') {
+        return source.to_string();
+    }
+    let mut out = String::with_capacity(source.len());
+    let mut i = 0;
+    let bytes = source.as_bytes();
+    while i < bytes.len() {
+        if bytes[i] == b'&' {
+            if let Some(offset) = source[i + 1..].find(';') {
+                let semi = i + 1 + offset;
+                if semi - i <= 12 {
+                    let name = &source[i + 1..semi];
+                    let valid = (!name.is_empty()
+                        && name.bytes().all(|b| b.is_ascii_alphanumeric()))
+                        || (name.starts_with('#')
+                            && name.len() > 1
+                            && name[1..].bytes().all(|b| b.is_ascii_alphanumeric()));
+                    if valid {
+                        if name.starts_with('#')
+                            || matches!(name, "amp" | "lt" | "gt" | "quot" | "apos")
+                        {
+                            out.push_str(&source[i..=semi]);
+                        } else {
+                            let lower = name.to_ascii_lowercase();
+                            if let Some((_, repl)) = MAP.iter().find(|(n, _)| *n == lower) {
+                                out.push_str(repl);
+                            }
+                        }
+                        i = semi + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        let ch_len = source[i..]
+            .chars()
+            .next()
+            .map(|c| c.len_utf8())
+            .unwrap_or(1);
+        out.push_str(&source[i..i + ch_len]);
+        i += ch_len;
+    }
+    out
 }
 
 fn local_name(qname: &str) -> &str {
@@ -596,4 +692,27 @@ fn assemble_pdb(name: &str, records: &[Vec<u8>]) -> Vec<u8> {
         out.extend_from_slice(rec);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_percent_encoded_hrefs() {
+        assert_eq!(
+            resolve_path("OEBPS", "chapter%201.xhtml"),
+            "OEBPS/chapter 1.xhtml"
+        );
+        assert_eq!(
+            resolve_path("OEBPS/text", "../images/caf%C3%A9.png"),
+            "OEBPS/images/café.png"
+        );
+    }
+
+    #[test]
+    fn scrubs_named_entities_but_keeps_xml_ones() {
+        let out = scrub_entities("<p>a&nbsp;b &amp; &#160; &bogus; c</p>");
+        assert_eq!(out, "<p>a&#160;b &amp; &#160;  c</p>");
+    }
 }

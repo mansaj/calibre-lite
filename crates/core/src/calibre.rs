@@ -56,6 +56,43 @@ pub fn scan(root: &Path) -> Result<Vec<CalibreEntry>> {
     Ok(entries)
 }
 
+/// Cheap check: does `root` hold at least one book folder? Reads no metadata or covers.
+pub fn contains_books(root: &Path) -> Result<bool> {
+    if !root.is_dir() {
+        return Err(CoreError::not_found(root));
+    }
+    contains_in(root, 3, true)
+}
+
+fn contains_in(dir: &Path, depth: u8, is_root: bool) -> Result<bool> {
+    if depth == 0 {
+        return Ok(false);
+    }
+    let mut subdirs: Vec<PathBuf> = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let hidden = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with('.'));
+        if hidden {
+            continue;
+        }
+        if path.is_dir() {
+            subdirs.push(path);
+        } else if path.is_file() && !is_root && BOOK_EXTS.contains(&util::ext_of(&path).as_str()) {
+            return Ok(true);
+        }
+    }
+    for sub in subdirs {
+        if contains_in(&sub, depth - 1, false)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn walk(dir: &Path, depth: u8, is_root: bool, out: &mut Vec<CalibreEntry>) -> Result<()> {
     if depth == 0 {
         return Ok(());

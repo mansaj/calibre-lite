@@ -173,11 +173,22 @@
 
   // Default new library next to the chosen calibre folder, e.g. ~/Calibre Lite Library.
   function defaultCalibreDestination(source: string): string {
+    const sep = source.includes("\\") ? "\\" : "/";
     const trimmed = source.replace(/[\\/]+$/, "");
     const idx = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
-    const parent = idx >= 0 ? trimmed.slice(0, idx) || trimmed.slice(0, idx + 1) : trimmed;
-    const sep = source.includes("\\") ? "\\" : "/";
-    return `${parent}${sep}Calibre Lite Library`;
+    let parent: string;
+    if (idx > 0) {
+      parent = trimmed.slice(0, idx);
+    } else if (idx === 0) {
+      parent = "/";
+    } else if (/^[A-Za-z]:$/.test(trimmed)) {
+      parent = trimmed + sep; // drive root, e.g. C:\
+    } else {
+      parent = trimmed;
+    }
+    return parent.endsWith(sep)
+      ? `${parent}Calibre Lite Library`
+      : `${parent}${sep}Calibre Lite Library`;
   }
 
   async function importFromCalibre() {
@@ -264,7 +275,11 @@
       const outcome = await api.importFolder(dir);
       replaceBooks(outcome.books);
       await loadCovers();
-      notice = importNotice("Imported books from the folder;", 0, outcome.auto_fetched);
+      notice = `Imported books from the folder.${
+        outcome.auto_fetched > 0
+          ? ` Filled in metadata for ${outcome.auto_fetched} book${outcome.auto_fetched === 1 ? "" : "s"}.`
+          : ""
+      }`;
     } catch (e) {
       await refreshBooks();
       error = String(e);

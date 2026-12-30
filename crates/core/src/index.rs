@@ -55,6 +55,35 @@ impl Index {
         Ok(())
     }
 
+    /// Replace the whole index with `books` in one transaction.
+    pub fn replace_all(&self, books: &[Book]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute_batch("DELETE FROM formats; DELETE FROM books;")?;
+        for book in books {
+            tx.execute(
+                "INSERT INTO books (id, title, author, series, tag, cover, added_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    book.id,
+                    book.meta.title,
+                    book.meta.author,
+                    book.meta.series,
+                    book.meta.tag,
+                    book.meta.cover,
+                    book.added_at
+                ],
+            )?;
+            for f in &book.formats {
+                tx.execute(
+                    "INSERT INTO formats (book_id, ext, filename, bytes) VALUES (?1, ?2, ?3, ?4)",
+                    params![book.id, f.ext, f.filename, f.bytes as i64],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Insert or replace a book and its format rows.
     pub fn upsert_book(&self, book: &Book) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
