@@ -708,6 +708,12 @@
     }
   }
 
+  async function coverChanged(book: Book, removed = false) {
+    replaceBooks(books.map((b) => (b.id === book.id ? book : b)));
+    await refreshCover(book.id);
+    notify(removed ? "Cover removed." : "Cover updated.");
+  }
+
   async function applyMetadata(patch: MetaPatch, coverUrl: string | null) {
     const d = metaDialog;
     if (!d) {
@@ -1022,6 +1028,7 @@
         queue={metaQueue}
         onsave={saveEdit}
         onapply={applyMetadata}
+        oncoverchange={coverChanged}
         onskip={skipQueue}
         onstop={stopQueue}
         onclose={closeMetaDialog}

@@ -25,7 +25,13 @@
 
   let autoFetch = $state(false);
   let watchFolder = $state<string | null>(null);
-  let metadataSources = $state<MetadataSources>({ google_books: true, open_library: true });
+  let metadataSources = $state<MetadataSources>({
+    google_books: true,
+    open_library: true,
+    internet_archive: true,
+  });
+  let googleKeySaved = $state(false);
+  let googleApiKeyInput = $state("");
   let loading = $state(true);
   let saving = $state(false);
   let error = $state<string | null>(null);
@@ -52,7 +58,12 @@
       const s = await api.getSettings();
       autoFetch = Boolean(s.auto_fetch_metadata);
       watchFolder = s.watch_folder ?? null;
-      metadataSources = s.metadata_sources ?? { google_books: true, open_library: true };
+      metadataSources = s.metadata_sources ?? {
+        google_books: true,
+        open_library: true,
+        internet_archive: true,
+      };
+      googleKeySaved = Boolean(s.google_api_key);
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -68,8 +79,48 @@
     try {
       await api.setMetadataSources(next);
       metadataSources = next;
-      const label = key === "google_books" ? "Google Books" : "Open Library";
+      const label =
+        key === "google_books"
+          ? "Google Books"
+          : key === "open_library"
+            ? "Open Library"
+            : "Internet Archive";
       message = `${label} metadata source ${next[key] ? "enabled" : "disabled"}.`;
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function saveGoogleKey() {
+    if (googleApiKeyInput.trim() === "") {
+      return;
+    }
+    saving = true;
+    error = null;
+    message = null;
+    try {
+      await api.setGoogleApiKey(googleApiKeyInput.trim());
+      googleApiKeyInput = "";
+      googleKeySaved = true;
+      message = "Google Books API key saved.";
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function clearGoogleKey() {
+    saving = true;
+    error = null;
+    message = null;
+    try {
+      await api.setGoogleApiKey(null);
+      googleApiKeyInput = "";
+      googleKeySaved = false;
+      message = "Google Books API key cleared.";
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -237,6 +288,42 @@
           >
             {metadataSources.open_library ? "On" : "Off"}
           </button>
+        </div>
+        <div class="toggle-row">
+          <span>Internet Archive</span>
+          <button
+            class="toggle"
+            role="switch"
+            aria-checked={metadataSources.internet_archive}
+            aria-label="Internet Archive metadata source"
+            disabled={saving}
+            onclick={() => toggleSource("internet_archive")}
+          >
+            {metadataSources.internet_archive ? "On" : "Off"}
+          </button>
+        </div>
+        <div class="field">
+          <label class="field-label" for="google-api-key">Google Books API key (optional)</label>
+          <div class="key-row">
+            <input
+              id="google-api-key"
+              type="password"
+              autocomplete="off"
+              aria-label="Google Books API key"
+              placeholder={googleKeySaved
+                ? "API key saved — enter a new key to replace"
+                : "Paste Google Books API key"}
+              bind:value={googleApiKeyInput}
+            />
+            <button disabled={saving || googleApiKeyInput.trim() === ""} onclick={saveGoogleKey}>Save key</button>
+            {#if googleKeySaved}
+              <button disabled={saving} onclick={clearGoogleKey}>Clear</button>
+            {/if}
+          </div>
+          <p class="hint">
+            Raises Google Books' anonymous daily quota. A saved key is never shown again; Clear
+            removes it.
+          </p>
         </div>
         <p class="hint">
           Fetch metadata searches every enabled source, then merges the best fields and ranks each

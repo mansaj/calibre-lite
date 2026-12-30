@@ -74,9 +74,15 @@ export interface FetchOutcome {
   errors: SourceFailure[];
 }
 
+export interface CoverFetchOutcome {
+  covers: CoverOption[];
+  errors: SourceFailure[];
+}
+
 export interface MetadataSources {
   google_books: boolean;
   open_library: boolean;
+  internet_archive: boolean;
 }
 
 export interface ImportOutcome {
@@ -106,6 +112,7 @@ export interface AppSettingsView {
   auto_fetch_metadata: boolean;
   watch_folder?: string | null;
   metadata_sources?: MetadataSources;
+  google_api_key?: string | null;
 }
 
 export interface KindleSettings {

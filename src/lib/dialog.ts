@@ -13,3 +13,11 @@ export async function pickFiles(): Promise<string[]> {
   }
   return typeof result === "string" ? [result] : [];
 }
+
+export async function pickImageFile(): Promise<string | null> {
+  const result = await open({
+    multiple: false,
+    filters: [{ name: "Images", extensions: ["jpg", "jpeg", "png", "webp", "gif"] }],
+  });
+  return typeof result === "string" ? result : null;
+}

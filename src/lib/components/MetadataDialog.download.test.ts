@@ -129,7 +129,10 @@ describe("MetadataDialog download flow", () => {
     // Merge tags with the existing tag.
     const tagsRow = within(sheet).getByLabelText("Use suggested Tags").closest("tr") as HTMLElement;
     await fireEvent.click(within(tagsRow).getByRole("button", { name: "Merge" }));
-    expect(within(tagsRow).getByText("Fiction, Space, New")).toBeTruthy();
+    const chips = Array.from(tagsRow.querySelectorAll(".suggested .tag-chip")).map(
+      (el) => el.textContent,
+    );
+    expect(chips).toEqual(["Fiction", "Space", "New"]);
 
     // Pick the second cover option (Google Books).
     const coverGroup = within(sheet).getByRole("radiogroup", { name: "Choose cover" });
@@ -189,5 +192,33 @@ describe("MetadataDialog download flow", () => {
         identifiers: { google: "g1", isbn: "9783161484100" },
       }),
     );
+  });
+});
+
+
+describe("MetadataDialog fetch states", () => {
+  it("shows a spinner while searching, then renders result rows as list options", async () => {
+    let resolveFetch!: (value: FetchOutcome) => void;
+    vi.mocked(api.fetchMetadata).mockReturnValue(
+      new Promise<FetchOutcome>((resolve) => {
+        resolveFetch = resolve;
+      }),
+    );
+    renderSuggest();
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: "Fetch metadata" }));
+    expect(within(sheet).getByRole("status").textContent).toMatch(/Searching Google Books/);
+    resolveFetch({ ...outcome, errors: [] });
+    await waitFor(() => expect(within(sheet).getAllByRole("option").length).toBe(2));
+    expect(within(sheet).getByRole("listbox", { name: "Metadata results" })).toBeTruthy();
+    expect(within(sheet).getAllByText("Fresh Title").length).toBeGreaterThan(0);
+  });
+
+  it("retry in a source alert re-runs the fetch", async () => {
+    renderSuggest();
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: "Fetch metadata" }));
+    await waitFor(() => expect(within(sheet).getByText(/rate limiting requests/)).toBeTruthy());
+    expect(api.fetchMetadata).toHaveBeenCalledTimes(1);
+    await fireEvent.click(within(sheet).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(api.fetchMetadata).toHaveBeenCalledTimes(2));
   });
 });

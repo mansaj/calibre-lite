@@ -5,6 +5,7 @@ import type {
   ApplyOutcome,
   Book,
   CalibreOutcome,
+  CoverFetchOutcome,
   FetchOutcome,
   MetadataSources,
   DuplicateGroup,
@@ -40,8 +41,16 @@ export const fetchMetadata = (id: string) =>
   invoke<FetchOutcome>("fetch_metadata", { id });
 export const setMetadataSources = (sources: MetadataSources) =>
   invoke<void>("set_metadata_sources", { sources });
+export const setGoogleApiKey = (key: string | null) =>
+  invoke<void>("set_google_api_key", { key });
 export const applyCoverUrl = (id: string, url: string) =>
   invoke<ApplyOutcome>("apply_cover_url", { id, url });
+export const fetchCovers = (id: string) =>
+  invoke<CoverFetchOutcome>("fetch_covers", { id });
+export const applyCoverFile = (id: string, path: string) =>
+  invoke<Book>("apply_cover_file", { id, path });
+export const removeCover = (id: string) =>
+  invoke<Book>("remove_cover", { id });
 export const getSettings = () => invoke<AppSettingsView>("get_settings");
 export const setAutoFetchMetadata = (enabled: boolean) =>
   invoke<void>("set_auto_fetch_metadata", { enabled });
