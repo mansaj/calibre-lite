@@ -224,3 +224,26 @@ impl Default for AppSettings {
         }
     }
 }
+
+/// One folder sitting in the library trash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrashEntry {
+    /// Folder name inside `.calibre-lite/trash/` (the key passed back to restore).
+    pub entry: String,
+    pub book_id: String,
+    pub title: String,
+    pub author: String,
+    pub formats: Vec<String>,
+    pub bytes: u64,
+    pub trashed_at: i64,
+    /// `removed` for a normal delete, `merged` for a duplicate merged away.
+    pub reason: String,
+}
+
+/// Manifest stored next to a trashed folder as `<entry>.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrashManifest {
+    pub book_id: String,
+    pub trashed_at: i64,
+    pub reason: String,
+}

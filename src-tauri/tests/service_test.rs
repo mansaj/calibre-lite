@@ -205,10 +205,13 @@ fn update_book_and_cover_data_url() {
 
     let url = h
         .service
-        .cover_data_url(&id)
+        .cover_thumb_url(&id)
         .unwrap()
         .expect("cover present");
-    assert!(url.starts_with("data:image/png;base64,"));
+    assert!(
+        url.starts_with("data:image/jpeg;base64,") || url.starts_with("data:image/png;base64,"),
+        "thumbnail or original fallback expected"
+    );
 }
 
 #[test]
@@ -564,34 +567,114 @@ fn apply_cover_url_reports_failure_and_keeps_the_book() {
 }
 
 #[test]
-fn auto_fetch_fills_unknown_author_imports_only() {
+fn backend_import_never_fetches_metadata_inline() {
+    // Auto-fetch runs as a visible background job in the UI; imports must return
+    // immediately even when the setting is on.
     let h = harness();
     let library = h.tmp.path().join("library");
     h.service.set_library(library.to_str().unwrap()).unwrap();
-
-    // Off by default: unknown author stays untouched.
+    h.service.set_auto_fetch_metadata(true).unwrap();
     let outcome = h.service.import_files(&[fixture("sample.txt")]).unwrap();
     assert_eq!(outcome.auto_fetched, 0);
     assert_eq!(outcome.books[0].meta.author, "Unknown author");
+}
 
-    h.service.set_auto_fetch_metadata(true).unwrap();
-    // A book with real metadata is skipped; the unknown-author one is filled.
-    let outcome = h
+#[test]
+fn trash_lists_restores_and_empties_removed_books() {
+    let h = harness();
+    let books = with_library_and_books(&h);
+    let library = h.tmp.path().join("library");
+    let removed = books[0].id.clone();
+    let remaining = h
         .service
-        .import_files(&[fixture("sample.epub"), fixture("plain.epub")])
+        .delete_books(std::slice::from_ref(&removed))
         .unwrap();
-    let filled = outcome
-        .books
+    assert!(remaining.is_empty());
+
+    let trash_dir = library.join(".calibre-lite").join("trash");
+    let manifests: Vec<_> = std::fs::read_dir(&trash_dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".json"))
+        .collect();
+    assert_eq!(manifests.len(), 1);
+
+    let entries = h.service.list_trash().unwrap();
+    assert_eq!(entries.len(), 1);
+    let entry = &entries[0];
+    assert_eq!(entry.book_id, removed);
+    assert_eq!(entry.title, "The Sample Book");
+    assert_eq!(entry.reason, "removed");
+    assert!(entry.formats.contains(&"epub".to_string()));
+    assert!(entry.bytes > 0);
+
+    let restored = h.service.restore_trash(&entry.entry).unwrap();
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].id, removed);
+    assert!(h.service.list_trash().unwrap().is_empty());
+    assert!(!trash_dir.join(format!("{}.json", entry.entry)).exists());
+}
+
+#[test]
+fn legacy_trash_folder_lists_and_restores_with_the_original_id() {
+    let h = harness();
+    let _books = with_library_and_books(&h);
+    let library = h.tmp.path().join("library");
+    let legacy = library
+        .join(".calibre-lite")
+        .join("trash")
+        .join("legacy-book-1700000000");
+    std::fs::create_dir_all(&legacy).unwrap();
+    std::fs::copy(fixture("sample.epub"), legacy.join("sample.epub")).unwrap();
+    std::fs::write(
+        legacy.join("metadata.json"),
+        r#"{"title":"Legacy One","author":"Ada Author","added_at":"2026-01-01T00:00:00Z"}"#,
+    )
+    .unwrap();
+    let entries = h.service.list_trash().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].book_id, "legacy-book");
+    assert_eq!(entries[0].title, "Legacy One");
+    let restored = h.service.restore_trash(&entries[0].entry).unwrap();
+    assert!(restored
         .iter()
-        .find(|b| b.formats.iter().any(|f| f.filename == "plain.epub"))
-        .unwrap();
-    assert_eq!(filled.meta.author, "Ada Author");
-    let untouched = outcome
-        .books
-        .iter()
-        .find(|b| b.formats.iter().any(|f| f.filename == "sample.epub"))
-        .unwrap();
-    assert_eq!(untouched.meta.title, "The Sample Book");
+        .any(|b| b.id == "legacy-book" && b.meta.title == "Legacy One"));
+}
+
+#[test]
+fn restore_uses_a_free_id_when_the_original_folder_is_occupied() {
+    let h = harness();
+    let books = with_library_and_books(&h);
+    let library = h.tmp.path().join("library");
+    let id = books[0].id.clone();
+    h.service.delete_books(std::slice::from_ref(&id)).unwrap();
+    std::fs::create_dir_all(library.join(&id)).unwrap(); // occupied again
+    let entry = h.service.list_trash().unwrap().remove(0);
+    let restored = h.service.restore_trash(&entry.entry).unwrap();
+    assert!(restored.iter().any(|b| b.id == format!("{id}-r2")));
+    assert!(h.service.list_trash().unwrap().is_empty());
+}
+
+#[test]
+fn empty_trash_removes_folders_and_manifests_only() {
+    let h = harness();
+    let books = with_library_and_books(&h);
+    let library = h.tmp.path().join("library");
+    h.service.delete_books(&[books[0].id.clone()]).unwrap();
+    let trash = library.join(".calibre-lite").join("trash");
+    std::fs::write(trash.join(".keep"), "keep me").unwrap();
+    let removed = h.service.empty_trash().unwrap();
+    assert_eq!(removed, 1);
+    assert!(h.service.list_trash().unwrap().is_empty());
+    assert!(trash.join(".keep").exists());
+}
+
+#[test]
+fn restore_rejects_unsafe_entries() {
+    let h = harness();
+    with_library_and_books(&h);
+    assert!(h.service.restore_trash("../library").is_err());
+    assert!(h.service.restore_trash("missing-entry").is_err());
 }
 
 #[test]

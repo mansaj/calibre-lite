@@ -4,6 +4,7 @@
 
 pub mod calibre;
 pub mod convert;
+pub mod covers;
 pub mod duplicates;
 pub mod error;
 pub mod index;
@@ -22,5 +23,5 @@ pub use error::{CoreError, Result};
 pub use library::Library;
 pub use types::{
     AppSettings, Book, BookId, BookMeta, Candidate, CoverImage, Extracted, FormatFile,
-    KindleSettings, MetaPatch, Sidecar,
+    KindleSettings, MetaPatch, Sidecar, TrashEntry, TrashManifest,
 };

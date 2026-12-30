@@ -6,7 +6,9 @@ use crate::error::{CoreError, Result};
 use crate::index::Index;
 use crate::metadata;
 use crate::time::{format_unix_secs, now_rfc3339};
-use crate::types::{Book, BookMeta, CoverImage, FormatFile, MetaPatch, Sidecar};
+use crate::types::{
+    Book, BookMeta, CoverImage, FormatFile, MetaPatch, Sidecar, TrashEntry, TrashManifest,
+};
 use crate::util;
 use std::collections::HashMap;
 use std::fs;
@@ -709,7 +711,9 @@ impl Library {
                 }
             }
 
-            self.trash_dir(&other_dir, id)?;
+            if other_dir.is_dir() {
+                self.move_to_trash(&other_dir, id, "merged")?;
+            }
             self.index.delete_book(id)?;
         }
         keep.formats.sort_by(|a, b| a.ext.cmp(&b.ext));
@@ -719,31 +723,33 @@ impl Library {
         Ok(keep)
     }
 
-    /// Move a directory into the hidden library trash.
-    fn trash_dir(&self, dir: &Path, id: &str) -> Result<()> {
-        if !dir.is_dir() {
-            return Ok(());
-        }
+    /// Move a directory into the hidden library trash and write `<entry>.json`.
+    fn move_to_trash(&self, dir: &Path, id: &str, reason: &str) -> Result<String> {
         let trash = self.root.join(META_DIR).join("trash");
         fs::create_dir_all(&trash)?;
         let stamp = std::time::SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let mut target = trash.join(format!("{id}-{stamp}"));
+        let mut name = format!("{id}-{stamp}");
         let mut n = 2;
-        while target.exists() {
-            target = trash.join(format!("{id}-{stamp}-{n}"));
+        while trash.join(&name).exists() {
+            name = format!("{id}-{stamp}-{n}");
             n += 1;
         }
-        fs::rename(dir, &target)?;
-        Ok(())
+        fs::rename(dir, trash.join(&name))?;
+        let manifest = TrashManifest {
+            book_id: id.to_string(),
+            trashed_at: stamp as i64,
+            reason: reason.to_string(),
+        };
+        if let Ok(json) = serde_json::to_string(&manifest) {
+            let _ = fs::write(trash.join(format!("{name}.json")), json);
+        }
+        Ok(name)
     }
 
-    /// Move a book's folder into the library's hidden trash and drop its index row.
-    ///
-    /// The files are recoverable by hand under `.calibre-lite/trash/`; the app never
-    /// deletes a book permanently.
+    /// Move a book's folder into the hidden library trash and drop its index row.
     pub fn delete_book(&mut self, id: &str) -> Result<()> {
         if !util::is_safe_component(id) {
             return Err(CoreError::InvalidLibrary("unsafe book id".to_string()));
@@ -754,22 +760,194 @@ impl Library {
             .ok_or_else(|| CoreError::InvalidLibrary(format!("no such book: {id}")))?;
         let dir = self.root.join(&book.id);
         if dir.is_dir() {
-            let trash = self.root.join(META_DIR).join("trash");
-            fs::create_dir_all(&trash)?;
-            let stamp = std::time::SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let mut target = trash.join(format!("{}-{stamp}", book.id));
-            let mut n = 2;
-            while target.exists() {
-                target = trash.join(format!("{}-{stamp}-{n}", book.id));
-                n += 1;
-            }
-            fs::rename(&dir, &target)?;
+            self.move_to_trash(&dir, &book.id, "removed")?;
         }
         self.index.delete_book(id)?;
         Ok(())
+    }
+
+    /// Folders currently in the library trash, newest first.
+    pub fn list_trash(&self) -> Result<Vec<TrashEntry>> {
+        let trash = self.root.join(META_DIR).join("trash");
+        let Ok(entries) = fs::read_dir(&trash) else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || name.ends_with(".json") || !util::is_safe_component(&name) {
+                continue;
+            }
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if !file_type.is_dir() {
+                continue;
+            }
+            let dir = entry.path();
+            let manifest: Option<TrashManifest> =
+                fs::read_to_string(trash.join(format!("{name}.json")))
+                    .ok()
+                    .and_then(|t| serde_json::from_str(&t).ok());
+            let (parsed_id, parsed_stamp) = parse_trash_entry(&name);
+            let book_id = manifest
+                .as_ref()
+                .map(|m| m.book_id.clone())
+                .unwrap_or(parsed_id);
+            let sidecar: Option<Sidecar> = fs::read_to_string(dir.join(SIDECAR_FILE))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok());
+            let title = sidecar
+                .as_ref()
+                .map(|s| s.meta.title.clone())
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| book_id.clone());
+            let author = sidecar
+                .as_ref()
+                .map(|s| s.meta.author.clone())
+                .unwrap_or_else(|| "Unknown author".to_string());
+            let mut formats: Vec<String> = Vec::new();
+            let mut bytes = 0u64;
+            if let Ok(files) = fs::read_dir(&dir) {
+                for file in files.flatten() {
+                    if let Ok(meta) = file.metadata() {
+                        if meta.is_file() {
+                            bytes += meta.len();
+                        }
+                    }
+                    let fname = file.file_name().to_string_lossy().to_lowercase();
+                    if fname == SIDECAR_FILE || util::is_cover_filename(&fname) {
+                        continue;
+                    }
+                    if let Some((_, ext)) = fname.rsplit_once('.') {
+                        if is_book_format(ext) && !formats.iter().any(|e| e == ext) {
+                            formats.push(ext.to_string());
+                        }
+                    }
+                }
+            }
+            formats.sort();
+            let folder_stamp = fs::metadata(&dir)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64);
+            let trashed_at = manifest
+                .as_ref()
+                .map(|m| m.trashed_at)
+                .or(parsed_stamp)
+                .or(folder_stamp)
+                .unwrap_or(0);
+            out.push(TrashEntry {
+                entry: name,
+                book_id,
+                title,
+                author,
+                formats,
+                bytes,
+                trashed_at,
+                reason: manifest
+                    .as_ref()
+                    .map(|m| m.reason.clone())
+                    .unwrap_or_else(|| "removed".to_string()),
+            });
+        }
+        out.sort_by(|a, b| {
+            b.trashed_at
+                .cmp(&a.trashed_at)
+                .then_with(|| a.entry.cmp(&b.entry))
+        });
+        Ok(out)
+    }
+
+    /// Move one trashed folder back into the library and re-index it.
+    pub fn restore_trash(&mut self, entry: &str) -> Result<Book> {
+        if !util::is_safe_component(entry) {
+            return Err(CoreError::InvalidLibrary("unsafe trash entry".to_string()));
+        }
+        let trash = self.root.join(META_DIR).join("trash");
+        let src = trash.join(entry);
+        let meta = fs::symlink_metadata(&src)
+            .map_err(|_| CoreError::NotFound(src.to_string_lossy().into_owned()))?;
+        if !meta.is_dir() {
+            return Err(CoreError::InvalidLibrary(
+                "trash entry is not a folder".to_string(),
+            ));
+        }
+        let manifest: Option<TrashManifest> =
+            fs::read_to_string(trash.join(format!("{entry}.json")))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok());
+        let (parsed_id, _) = parse_trash_entry(entry);
+        let base_id = manifest
+            .map(|m| m.book_id)
+            .filter(|id| util::is_safe_component(id) && !id.is_empty())
+            .unwrap_or(parsed_id);
+        let mut dest_id = base_id.clone();
+        let mut n = 2;
+        while self.root.join(&dest_id).exists() {
+            dest_id = format!("{base_id}-r{n}");
+            n += 1;
+        }
+        let dest = self.root.join(&dest_id);
+        fs::rename(&src, &dest)?;
+        let Some(book) = self.load_book_dir(&dest, &dest_id)? else {
+            let _ = fs::rename(&dest, &src);
+            return Err(CoreError::InvalidLibrary(
+                "trashed folder has no book files".to_string(),
+            ));
+        };
+        self.index.upsert_book(&book)?;
+        let _ = fs::remove_file(trash.join(format!("{entry}.json")));
+        Ok(book)
+    }
+
+    /// Permanently delete the contents of the trash; returns how many folders went.
+    pub fn empty_trash(&self) -> Result<usize> {
+        let trash = self.root.join(META_DIR).join("trash");
+        let Ok(entries) = fs::read_dir(&trash) else {
+            return Ok(0);
+        };
+        let mut removed = 0usize;
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || !util::is_safe_component(&name) {
+                continue;
+            }
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_dir() {
+                if fs::remove_dir_all(entry.path()).is_ok() {
+                    removed += 1;
+                }
+            } else if file_type.is_file() && name.ends_with(".json") {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+        Ok(removed)
+    }
+
+    /// A cached small JPEG thumbnail of the book's cover as a `data:` URL.
+    pub fn cover_thumb_url(&self, id: &str) -> Result<Option<String>> {
+        let Some(book) = self.index.get_book(id)? else {
+            return Ok(None);
+        };
+        let Some(cover) = book.meta.cover.clone() else {
+            return Ok(None);
+        };
+        let path = match self.checked_file_path(&book.id, &cover) {
+            Ok(path) => path,
+            Err(CoreError::NotFound(_)) | Err(CoreError::InvalidLibrary(_)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let thumbs = self.root.join(META_DIR).join("thumbs");
+        Ok(crate::covers::thumb_data_url(
+            &thumbs,
+            &book.id,
+            &path,
+            crate::covers::THUMB_MAX_EDGE,
+        ))
     }
 
     /// Apply one metadata patch to many books, validating every id before changing any.
@@ -947,4 +1125,36 @@ fn non_empty(s: String) -> Option<String> {
     } else {
         Some(t)
     }
+}
+
+fn is_book_format(ext: &str) -> bool {
+    matches!(ext, "epub" | "pdf" | "docx" | "txt" | "mobi" | "azw3")
+}
+
+/// Recover the original book id (and timestamp when present) from a trash folder name
+/// shaped `<id>-<stamp>` or `<id>-<stamp>-<n>`.
+fn parse_trash_entry(name: &str) -> (String, Option<i64>) {
+    let mut base = name;
+    let mut stamp: Option<i64> = None;
+    if let Some((left, right)) = base.rsplit_once('-') {
+        let digits = !right.is_empty() && right.chars().all(|c| c.is_ascii_digit());
+        if digits && right.len() <= 2 {
+            if let Some((left2, right2)) = left.rsplit_once('-') {
+                let stamp_digits = right2.len() >= 9 && right2.chars().all(|c| c.is_ascii_digit());
+                if stamp_digits {
+                    stamp = right2.parse::<u64>().ok().map(|v| v as i64);
+                    base = left2;
+                }
+            }
+        } else if digits && right.len() >= 9 {
+            stamp = right.parse::<u64>().ok().map(|v| v as i64);
+            base = left;
+        }
+    }
+    let id = if base.is_empty() {
+        name.to_string()
+    } else {
+        base.to_string()
+    };
+    (id, stamp)
 }

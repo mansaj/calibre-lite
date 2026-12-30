@@ -303,6 +303,7 @@ fn delete_moves_the_book_folder_to_the_hidden_trash() {
     let entries: Vec<_> = std::fs::read_dir(&trash)
         .unwrap()
         .filter_map(|e| e.ok())
+        .filter(|e| e.path().is_dir())
         .collect();
     assert_eq!(entries.len(), 1);
     assert!(entries[0]

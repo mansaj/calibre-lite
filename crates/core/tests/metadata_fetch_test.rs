@@ -1,8 +1,8 @@
 //! U5: metadata candidate fetch parsing and fallback.
 
 use calibre_lite_core::metadata_fetch::{
-    fetch_candidates, google_books_url, open_library_url, parse_google_books, parse_open_library,
-    HttpClient,
+    fetch_candidates, fetch_candidates_with_policy, google_books_url, open_library_url,
+    parse_google_books, parse_open_library, FetchPolicy, HttpClient,
 };
 use calibre_lite_core::{BookMeta, CoreError};
 
@@ -257,4 +257,77 @@ fn google_books_extra_fields_prefer_isbn_13() {
     assert_eq!(book.publisher.as_deref(), Some("GB Press"));
     assert_eq!(book.language.as_deref(), Some("en"));
     assert_eq!(book.isbn.as_deref(), Some("9783161484100"));
+}
+
+struct SeqHttp {
+    replies: std::sync::Mutex<std::collections::VecDeque<Result<String, String>>>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl SeqHttp {
+    fn new(replies: Vec<Result<String, String>>) -> Self {
+        Self {
+            replies: std::sync::Mutex::new(replies.into()),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+    fn calls(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl HttpClient for SeqHttp {
+    fn get(&self, _url: &str) -> Result<String, String> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.replies
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| Err("no scripted reply".to_string()))
+    }
+    fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, String> {
+        Err("no bytes".to_string())
+    }
+}
+
+fn fast_retry_policy(max_retries: u32) -> FetchPolicy {
+    FetchPolicy {
+        min_interval: std::time::Duration::ZERO,
+        max_retries,
+        base_backoff: std::time::Duration::ZERO,
+        max_backoff: std::time::Duration::ZERO,
+    }
+}
+
+#[test]
+fn rate_limited_open_library_is_retried_then_succeeds() {
+    let meta = BookMeta::new("The Sample Book", "Ada Author");
+    let client = SeqHttp::new(vec![
+        Err("RATE_LIMITED:429:0".to_string()),
+        Ok(OL_JSON.to_string()),
+    ]);
+    let throttle = std::sync::Mutex::new(std::collections::HashMap::new());
+    let found = fetch_candidates_with_policy(&meta, &client, &fast_retry_policy(2), &throttle)
+        .expect("second attempt succeeds");
+    assert!(!found.is_empty());
+    assert_eq!(client.calls(), 2);
+}
+
+#[test]
+fn exhausted_rate_limit_reports_a_readable_error_after_retries() {
+    let meta = BookMeta::new("The Sample Book", "Ada Author");
+    let client = SeqHttp::new(vec![
+        Err("RATE_LIMITED:429:0".to_string()),
+        Err("RATE_LIMITED:429:0".to_string()),
+        Err("RATE_LIMITED:429:0".to_string()),
+        Err("RATE_LIMITED:429:0".to_string()),
+        Err("RATE_LIMITED:429:0".to_string()),
+        Err("RATE_LIMITED:429:0".to_string()),
+    ]);
+    let throttle = std::sync::Mutex::new(std::collections::HashMap::new());
+    let err = fetch_candidates_with_policy(&meta, &client, &fast_retry_policy(2), &throttle)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("rate limiting"), "err: {err}");
+    assert_eq!(client.calls(), 6); // 3 attempts for Open Library + 3 for Google Books
 }

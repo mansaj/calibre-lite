@@ -8,6 +8,7 @@ license.workspace = true
 name = "calibre_lite_core"
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

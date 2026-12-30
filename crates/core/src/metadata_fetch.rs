@@ -5,7 +5,10 @@ use crate::types::{BookMeta, Candidate};
 use crate::util::{self, percent_encode};
 use base64::Engine;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::io::Read;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// Small preview images are capped at this size to keep the dialog light.
 const MAX_PREVIEW_BYTES: usize = 200 * 1024;
@@ -34,11 +37,29 @@ fn agent() -> ureq::Agent {
 
 impl HttpClient for UreqClient {
     fn get(&self, url: &str) -> std::result::Result<String, String> {
-        let mut response = agent()
+        let agent = ureq::Agent::config_builder()
+            .timeout_global(Some(FETCH_TIMEOUT))
+            .http_status_as_error(false)
+            .build()
+            .new_agent();
+        let mut response = agent
             .get(url)
-            .header("User-Agent", "calibre-lite/0.1")
+            .header("User-Agent", "calibre-lite/0.5")
             .call()
             .map_err(|e| e.to_string())?;
+        let status = response.status().as_u16();
+        if status == 429 || status == 503 {
+            let retry_after = response
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+                .unwrap_or_default();
+            return Err(format!("RATE_LIMITED:{status}:{retry_after}"));
+        }
+        if status >= 400 {
+            return Err(format!("HTTP {status}"));
+        }
         response
             .body_mut()
             .read_to_string()
@@ -77,10 +98,136 @@ pub fn google_books_url(meta: &BookMeta) -> String {
     format!("https://www.googleapis.com/books/v1/volumes?q={q}&maxResults=3")
 }
 
+/// Pacing and retry rules for bibliographic lookups.
+#[derive(Debug, Clone, Copy)]
+pub struct FetchPolicy {
+    /// Minimum gap between search requests to the same host.
+    pub min_interval: Duration,
+    /// Extra attempts after a rate-limit or transient failure.
+    pub max_retries: u32,
+    pub base_backoff: Duration,
+    pub max_backoff: Duration,
+}
+
+impl FetchPolicy {
+    /// No waits, no retries: keeps unit tests fast.
+    pub fn instant() -> Self {
+        Self {
+            min_interval: Duration::ZERO,
+            max_retries: 0,
+            base_backoff: Duration::ZERO,
+            max_backoff: Duration::ZERO,
+        }
+    }
+
+    /// Real-world policy: about one search per second per host, retry 429/503
+    /// with exponential backoff (or the server's Retry-After when given).
+    pub fn real() -> Self {
+        Self {
+            min_interval: Duration::from_millis(1100),
+            max_retries: 3,
+            base_backoff: Duration::from_millis(1000),
+            max_backoff: Duration::from_secs(30),
+        }
+    }
+}
+
+fn host_of(url: &str) -> String {
+    url.split("://")
+        .nth(1)
+        .and_then(|rest| rest.split('/').next())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn wait_turn(throttle: &Mutex<HashMap<String, Instant>>, host: &str, policy: &FetchPolicy) {
+    if policy.min_interval.is_zero() {
+        return;
+    }
+    let wait_for = {
+        let guard = throttle.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .get(host)
+            .map(|last| (*last + policy.min_interval).saturating_duration_since(Instant::now()))
+            .unwrap_or(Duration::ZERO)
+    };
+    if !wait_for.is_zero() {
+        std::thread::sleep(wait_for);
+    }
+    let mut guard = throttle.lock().unwrap_or_else(|e| e.into_inner());
+    guard.insert(host.to_string(), Instant::now());
+}
+
+fn is_rate_limited(error: &str) -> bool {
+    error.starts_with("RATE_LIMITED")
+        || error.contains("429")
+        || error.to_lowercase().contains("too many requests")
+        || error.contains("503")
+}
+
+fn retry_delay(error: &str, policy: &FetchPolicy, attempt: u32) -> Duration {
+    let retry_after = error
+        .strip_prefix("RATE_LIMITED:")
+        .and_then(|rest| rest.split(':').nth(1))
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(Duration::from_secs);
+    let backoff = policy
+        .base_backoff
+        .saturating_mul(1u32.checked_shl(attempt).unwrap_or(u32::MAX))
+        .min(policy.max_backoff);
+    retry_after
+        .map(|r| r.min(policy.max_backoff))
+        .map(|r| r.max(backoff))
+        .unwrap_or(backoff)
+}
+
+/// GET a JSON search URL with per-host pacing and retries on rate-limit responses.
+fn get_with_retry(
+    client: &dyn HttpClient,
+    url: &str,
+    policy: &FetchPolicy,
+    throttle: &Mutex<HashMap<String, Instant>>,
+) -> std::result::Result<String, String> {
+    let host = host_of(url);
+    let mut attempt = 0u32;
+    loop {
+        wait_turn(throttle, &host, policy);
+        match client.get(url) {
+            Ok(body) => return Ok(body),
+            Err(error) => {
+                if !is_rate_limited(&error) || attempt >= policy.max_retries {
+                    if is_rate_limited(&error) {
+                        return Err(format!(
+                            "{host} is rate limiting requests; try again in a moment"
+                        ));
+                    }
+                    return Err(error);
+                }
+                let delay = retry_delay(&error, policy, attempt);
+                if !delay.is_zero() {
+                    std::thread::sleep(delay);
+                }
+                attempt += 1;
+            }
+        }
+    }
+}
+
 /// Return up to three candidates: Open Library first, Google Books when it fails or is empty.
 pub fn fetch_candidates(meta: &BookMeta, client: &dyn HttpClient) -> Result<Vec<Candidate>> {
+    let throttle = Mutex::new(HashMap::new());
+    fetch_candidates_with_policy(meta, client, &FetchPolicy::instant(), &throttle)
+}
+
+/// Same fetch with an explicit pacing/retry policy and shared per-host throttle state.
+pub fn fetch_candidates_with_policy(
+    meta: &BookMeta,
+    client: &dyn HttpClient,
+    policy: &FetchPolicy,
+    throttle: &Mutex<HashMap<String, Instant>>,
+) -> Result<Vec<Candidate>> {
     let mut ol_error: Option<String> = None;
-    match client.get(&open_library_url(meta)) {
+    match get_with_retry(client, &open_library_url(meta), policy, throttle) {
         Ok(body) => {
             let found = parse_open_library(&body);
             if !found.is_empty() {
@@ -90,7 +237,7 @@ pub fn fetch_candidates(meta: &BookMeta, client: &dyn HttpClient) -> Result<Vec<
         Err(e) => ol_error = Some(e),
     }
 
-    match client.get(&google_books_url(meta)) {
+    match get_with_retry(client, &google_books_url(meta), policy, throttle) {
         Ok(body) => {
             let found = parse_google_books(&body);
             if !found.is_empty() {

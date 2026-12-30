@@ -3,7 +3,9 @@
 pub mod service;
 
 use calibre_lite_core::duplicates::DuplicateGroup;
-use calibre_lite_core::{AppSettings, Book, Candidate, CoreError, KindleSettings, MetaPatch};
+use calibre_lite_core::{
+    AppSettings, Book, Candidate, CoreError, KindleSettings, MetaPatch, TrashEntry,
+};
 use serde::Serialize;
 use service::{ApplyOutcome, CalibreOutcome, ImportOutcome, Service};
 use std::sync::Arc;
@@ -204,11 +206,11 @@ async fn fetch_metadata(state: Svc<'_>, id: String) -> Result<Vec<Candidate>, St
         .map_err(err)
 }
 
-/// `data:` URL of a book's cover, when present.
+/// Cached small JPEG thumbnail of a book's cover as a `data:` URL, when present.
 #[tauri::command]
-async fn cover_data_url(state: Svc<'_>, id: String) -> Result<Option<String>, String> {
+async fn cover_thumb_url(state: Svc<'_>, id: String) -> Result<Option<String>, String> {
     let svc = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || svc.cover_data_url(&id))
+    tauri::async_runtime::spawn_blocking(move || svc.cover_thumb_url(&id))
         .await
         .map_err(|e| e.to_string())?
         .map_err(err)
@@ -269,6 +271,36 @@ async fn send_to_kindle(state: Svc<'_>, book_id: String, ext: String) -> Result<
         .map_err(err)
 }
 
+/// Folders currently in the library trash.
+#[tauri::command]
+async fn list_trash(state: Svc<'_>) -> Result<Vec<TrashEntry>, String> {
+    let svc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || svc.list_trash())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err)
+}
+
+/// Restore one trashed folder and return the refreshed library list.
+#[tauri::command]
+async fn restore_trash(state: Svc<'_>, entry: String) -> Result<Vec<Book>, String> {
+    let svc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || svc.restore_trash(&entry))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err)
+}
+
+/// Permanently delete every folder in the trash.
+#[tauri::command]
+async fn empty_trash(state: Svc<'_>) -> Result<usize, String> {
+    let svc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || svc.empty_trash())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err)
+}
+
 /// Start the Tauri application.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -322,7 +354,10 @@ pub fn run() {
             send_to_kindle_usb,
             convert_to_kindle,
             fetch_metadata,
-            cover_data_url,
+            cover_thumb_url,
+            list_trash,
+            restore_trash,
+            empty_trash,
             get_kindle_settings,
             save_kindle_settings,
             test_smtp,

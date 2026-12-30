@@ -246,7 +246,14 @@ fn find_duplicates_by_title_and_by_file_then_merge() {
     assert_eq!(lib.list_books().unwrap().len(), 1);
     assert!(lib.find_duplicates().unwrap().is_empty());
     let trash = lib.root().join(".calibre-lite/trash");
-    assert_eq!(fs::read_dir(&trash).unwrap().count(), 1);
+    let entries: Vec<_> = fs::read_dir(&trash).unwrap().flatten().collect();
+    let folders = entries.iter().filter(|e| e.path().is_dir()).count();
+    let manifests = entries
+        .iter()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".json"))
+        .count();
+    assert_eq!(folders, 1);
+    assert_eq!(manifests, 1);
 
     // Merge validation.
     assert!(matches!(

@@ -2,19 +2,19 @@
 //!
 //! Every method takes `&self` and is testable without a Tauri runtime.
 
-use base64::Engine;
 use calibre_lite_core::duplicates::DuplicateGroup;
 use calibre_lite_core::kindle::{self, Mailer, SmtpMailer};
-use calibre_lite_core::metadata_fetch::{self, HttpClient, UreqClient};
+use calibre_lite_core::metadata_fetch::{self, FetchPolicy, HttpClient, UreqClient};
 use calibre_lite_core::settings::{KeyringSecrets, SecretStore, SettingsStore};
 use calibre_lite_core::usb;
 use calibre_lite_core::{
-    AppSettings, Book, Candidate, CoreError, KindleSettings, Library, MetaPatch,
+    AppSettings, Book, Candidate, CoreError, KindleSettings, Library, MetaPatch, TrashEntry,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Instant;
 
 /// Extensions a folder import picks up.
 const IMPORTABLE: [&str; 6] = ["epub", "pdf", "docx", "txt", "mobi", "azw3"];
@@ -42,6 +42,8 @@ pub struct Service {
     library: Mutex<Option<Library>>,
     watch_seen: Mutex<HashMap<PathBuf, (u64, u64)>>,
     watch_seen_path: Option<PathBuf>,
+    fetch_policy: FetchPolicy,
+    fetch_throttle: Mutex<HashMap<String, Instant>>,
 }
 
 /// Result of an import command: the refreshed library plus how many books auto-fetch filled.
@@ -95,6 +97,7 @@ impl Service {
             library,
         );
         service.watch_seen_path = Some(config_dir.join("watch-seen.json"));
+        service.fetch_policy = FetchPolicy::real();
         // A missing seen file leaves the map empty on purpose: files currently in
         // the watch folder are imported/merged instead of silently ignored.
         let _ = service.load_watch_seen();
@@ -117,6 +120,8 @@ impl Service {
             library: Mutex::new(library),
             watch_seen: Mutex::new(HashMap::new()),
             watch_seen_path: None,
+            fetch_policy: FetchPolicy::instant(),
+            fetch_throttle: Mutex::new(HashMap::new()),
         }
     }
 
@@ -182,83 +187,15 @@ impl Service {
         self.with_library(|lib| lib.list_books())
     }
 
-    /// Auto-fill metadata for the given books when they have no author yet.
-    /// HTTP runs outside the library lock so listing and edits stay responsive.
-    fn auto_fetch_books(&self, ids: &[String]) -> usize {
-        let mut filled = 0;
-        for id in ids {
-            let Ok(Some(book)) = self.with_library(|lib| lib.get_book(id)) else {
-                continue;
-            };
-            if book.meta.author != "Unknown author" {
-                continue;
-            }
-            let Ok(candidates) = metadata_fetch::fetch_candidates(&book.meta, self.http.as_ref())
-            else {
-                continue;
-            };
-            let Some(top) = candidates.first() else {
-                continue;
-            };
-            // Fill empty fields only; never overwrite what the user already has.
-            let meta = &book.meta;
-            let patch = MetaPatch {
-                author: Some(top.author.clone()),
-                year: if meta.year.is_none() {
-                    top.year.map(Some)
-                } else {
-                    None
-                },
-                publisher: if meta.publisher.is_none() {
-                    top.publisher.clone().map(Some)
-                } else {
-                    None
-                },
-                language: if meta.language.is_none() {
-                    top.language.clone().map(Some)
-                } else {
-                    None
-                },
-                isbn: if meta.isbn.is_none() {
-                    top.isbn.clone().map(Some)
-                } else {
-                    None
-                },
-                tags: if meta.tags.is_empty() && !top.tags.is_empty() {
-                    Some(top.tags.clone())
-                } else {
-                    None
-                },
-                ..Default::default()
-            };
-            if self.update_book(id, patch).is_err() {
-                continue;
-            }
-            if meta.cover.is_none() {
-                if let Some(url) = &top.cover_url {
-                    if let Ok(bytes) = self.http.get_bytes(url) {
-                        let _ = self.with_library(|lib| lib.apply_cover(id, &bytes));
-                    }
-                }
-            }
-            filled += 1;
-        }
-        filled
-    }
-
     /// Copy files into the library and return the refreshed book list.
     pub fn import_files(&self, paths: &[String]) -> Result<ImportOutcome, CoreError> {
         let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
-        let auto = self.settings()?.auto_fetch_metadata;
-        let imported = self.with_library(|lib| lib.import_files(&paths))?;
-        let mut auto_fetched = 0;
-        if auto {
-            let ids: Vec<String> = imported.iter().map(|b| b.id.clone()).collect();
-            auto_fetched = self.auto_fetch_books(&ids);
-        }
+        self.with_library(|lib| lib.import_files(&paths))?;
+        // Imports stay fast; the UI runs auto-fetch as a visible background job so
+        // progress and per-book errors can be shown.
         Ok(ImportOutcome {
             books: self.list_books()?,
-            auto_fetched,
+            auto_fetched: 0,
         })
     }
 
@@ -271,32 +208,23 @@ impl Service {
         let mut paths = Vec::new();
         collect_book_files(&root, &mut paths, 8)?;
         paths.sort();
-        let auto = self.settings()?.auto_fetch_metadata;
-        let imported_ids = self.with_library(|lib| {
+        self.with_library(|lib| {
             let mut first_error: Option<CoreError> = None;
-            let mut imported_ids: Vec<String> = Vec::new();
             for path in &paths {
-                match lib.import_files(std::slice::from_ref(path)) {
-                    Ok(books) => imported_ids.extend(books.into_iter().map(|b| b.id)),
-                    Err(e) => {
-                        if first_error.is_none() {
-                            first_error = Some(e);
-                        }
+                if let Err(e) = lib.import_files(std::slice::from_ref(path)) {
+                    if first_error.is_none() {
+                        first_error = Some(e);
                     }
                 }
             }
-            if let Some(e) = first_error {
-                return Err(e);
+            match first_error {
+                Some(e) => Err(e),
+                None => Ok(()),
             }
-            Ok(imported_ids)
         })?;
-        let mut auto_fetched = 0;
-        if auto {
-            auto_fetched = self.auto_fetch_books(&imported_ids);
-        }
         Ok(ImportOutcome {
             books: self.list_books()?,
-            auto_fetched,
+            auto_fetched: 0,
         })
     }
 
@@ -352,22 +280,11 @@ impl Service {
             .lock()
             .map_err(|_| CoreError::InvalidLibrary("library lock poisoned".into()))? =
             Some(library);
-        let auto = self.settings()?.auto_fetch_metadata;
-        let mut auto_fetched = 0;
-        if auto {
-            let ids: Vec<String> = self
-                .list_books()?
-                .into_iter()
-                .filter(|b| b.meta.author == "Unknown author")
-                .map(|b| b.id)
-                .collect();
-            auto_fetched = self.auto_fetch_books(&ids);
-        }
         Ok(CalibreOutcome {
             books: self.list_books()?,
             imported: result.imported,
             skipped: result.skipped,
-            auto_fetched,
+            auto_fetched: 0,
         })
     }
 
@@ -634,41 +551,33 @@ impl Service {
                 .map(|b| b.meta)
                 .ok_or_else(|| CoreError::InvalidLibrary(format!("no such book: {id}")))
         })?;
-        metadata_fetch::fetch_candidates(&meta, self.http.as_ref())
+        metadata_fetch::fetch_candidates_with_policy(
+            &meta,
+            self.http.as_ref(),
+            &self.fetch_policy,
+            &self.fetch_throttle,
+        )
     }
 
-    /// A `data:` URL for the book's cover, when one exists.
-    pub fn cover_data_url(&self, id: &str) -> Result<Option<String>, CoreError> {
-        self.with_library(|lib| {
-            let Some(book) = lib.get_book(id)? else {
-                return Ok(None);
-            };
-            let Some(cover) = book.meta.cover else {
-                return Ok(None);
-            };
-            let path = match lib.checked_file_path(&book.id, &cover) {
-                Ok(p) => p,
-                Err(CoreError::NotFound(_)) | Err(CoreError::InvalidLibrary(_)) => return Ok(None),
-                Err(e) => return Err(e),
-            };
-            let bytes = std::fs::read(&path)?;
-            let mime = match path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase()
-                .as_str()
-            {
-                "png" => "image/png",
-                "gif" => "image/gif",
-                "webp" => "image/webp",
-                _ => "image/jpeg",
-            };
-            Ok(Some(format!(
-                "data:{mime};base64,{}",
-                base64::engine::general_purpose::STANDARD.encode(bytes)
-            )))
-        })
+    /// A cached small JPEG thumbnail of the book's cover as a `data:` URL.
+    pub fn cover_thumb_url(&self, id: &str) -> Result<Option<String>, CoreError> {
+        self.with_library(|lib| lib.cover_thumb_url(id))
+    }
+
+    /// Folders currently in the library trash, newest first.
+    pub fn list_trash(&self) -> Result<Vec<TrashEntry>, CoreError> {
+        self.with_library(|lib| lib.list_trash())
+    }
+
+    /// Restore one trashed folder; returns the refreshed library list.
+    pub fn restore_trash(&self, entry: &str) -> Result<Vec<Book>, CoreError> {
+        self.with_library(|lib| lib.restore_trash(entry).map(|_| ()))?;
+        self.list_books()
+    }
+
+    /// Permanently delete every folder in the trash; returns removed folder count.
+    pub fn empty_trash(&self) -> Result<usize, CoreError> {
+        self.with_library(|lib| lib.empty_trash())
     }
 
     /// Kindle settings plus whether an SMTP password is stored.
