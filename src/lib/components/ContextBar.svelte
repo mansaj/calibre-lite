@@ -63,6 +63,7 @@
       <Icon name="sort" size={16} />
       <span class="hint">{dir === "asc" ? "A–Z" : "Z–A"}</span>
     </button>
+    <div class="filter-scroll">
     {#if formats.length > 0}
       <div class="filter-group" role="group" aria-label="Filter by format">
         {#each formats as fmt (fmt)}
@@ -98,6 +99,7 @@
         }}>Clear filters</button
       >
     {/if}
+    </div>
     <span class="spacer"></span>
     <span class="result-count" data-testid="result-count">
       {totalVisible} book{totalVisible === 1 ? "" : "s"}

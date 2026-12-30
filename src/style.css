@@ -339,14 +339,42 @@ textarea:focus {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   padding: var(--space-2) 0;
   margin-bottom: var(--space-3);
   min-height: 44px;
+  overflow: hidden;
+}
+
+.filter-scroll {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-wrap: nowrap;
+}
+
+.filter-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.filter-scroll .chips {
+  flex-wrap: nowrap;
+  flex: none;
 }
 
 .context-bar .spacer {
-  flex: 1;
+  flex: none;
+}
+
+.context-bar > button,
+.context-bar > .result-count,
+.context-bar > .selection-count {
+  flex: none;
+  white-space: nowrap;
 }
 
 .result-count {
@@ -406,6 +434,7 @@ textarea:focus {
   gap: var(--space-1);
   padding-right: var(--space-2);
   border-right: 1px solid var(--border);
+  flex: none;
 }
 
 .filter-group:last-of-type {
@@ -426,7 +455,7 @@ textarea:focus {
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
   gap: var(--space-4);
 }
 
@@ -1159,6 +1188,10 @@ button.toggle[aria-checked="true"] {
 .empty-state p {
   color: var(--ink-muted);
   margin: 0 0 var(--space-4);
+}
+
+.empty-state .hint {
+  margin: var(--space-4) 0 0;
 }
 
 .no-results {
