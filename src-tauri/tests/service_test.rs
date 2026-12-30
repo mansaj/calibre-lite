@@ -218,9 +218,10 @@ fn update_book_and_cover_data_url() {
 fn fetch_metadata_uses_the_metadata_source() {
     let h = harness();
     let books = with_library_and_books(&h);
-    let candidates = h.service.fetch_metadata(&books[0].id).unwrap();
-    assert_eq!(candidates.len(), 2);
-    assert_eq!(candidates[0].source, "openlibrary");
+    let outcome = h.service.fetch_metadata(&books[0].id).unwrap();
+    assert_eq!(outcome.candidates.len(), 1);
+    assert_eq!(outcome.candidates[0].source, "openlibrary");
+    assert!(outcome.errors.is_empty());
 }
 
 #[test]
@@ -500,18 +501,15 @@ fn apply_cover_url_downloads_and_applies_the_cover() {
         .books;
     let id = books[0].id.clone();
 
-    let candidates = h.service.fetch_metadata(&id).unwrap();
-    assert_eq!(candidates.len(), 1);
-    let candidate = candidates[0].clone();
+    let outcome = h.service.fetch_metadata(&id).unwrap();
+    assert_eq!(outcome.candidates.len(), 1);
+    let candidate = outcome.candidates[0].clone();
     assert_eq!(
         candidate.cover_url.as_deref(),
         Some("https://covers.openlibrary.org/b/id/12345-L.jpg")
     );
-    assert!(candidate
-        .cover_preview
-        .as_deref()
-        .unwrap_or("")
-        .starts_with("data:image/png;base64,"));
+    // The mock PNG is not decodable, so no cover option survives validation.
+    assert!(outcome.covers.is_empty());
 
     let outcome = h
         .service
@@ -555,7 +553,7 @@ fn apply_cover_url_reports_failure_and_keeps_the_book() {
         .unwrap()
         .books;
     let id = books[0].id.clone();
-    let candidate = h.service.fetch_metadata(&id).unwrap().remove(0);
+    let candidate = h.service.fetch_metadata(&id).unwrap().candidates.remove(0);
     let url = candidate.cover_url.as_deref().unwrap();
 
     let outcome = h.service.apply_cover_url(&id, url).unwrap();
@@ -931,4 +929,35 @@ fn watch_folder_bad_file_does_not_block_valid_files() {
     let err = h.service.watch_poll().unwrap_err();
     assert!(matches!(err, CoreError::Metadata(_) | CoreError::Io(_)));
     assert_eq!(h.service.list_books().unwrap().len(), 1);
+}
+
+#[test]
+fn metadata_sources_can_be_disabled_and_persisted() {
+    let h = harness_with_http(Box::new(MockHttp {
+        ol: OL_COVER_JSON,
+        bytes: None,
+    }));
+    let library = h.tmp.path().join("library");
+    h.service.set_library(library.to_str().unwrap()).unwrap();
+    let books = h
+        .service
+        .import_files(&[fixture("sample.epub")])
+        .unwrap()
+        .books;
+    let id = books[0].id.clone();
+    let sources = calibre_lite_core::MetadataSources {
+        google_books: false,
+        open_library: true,
+    };
+    h.service.set_metadata_sources(sources.clone()).unwrap();
+    assert_eq!(h.service.get_settings().unwrap().metadata_sources, sources);
+    let outcome = h.service.fetch_metadata(&id).unwrap();
+    assert_eq!(outcome.candidates.len(), 1);
+    let none = calibre_lite_core::MetadataSources {
+        google_books: false,
+        open_library: false,
+    };
+    h.service.set_metadata_sources(none).unwrap();
+    let err = h.service.fetch_metadata(&id).unwrap_err().to_string();
+    assert!(err.contains("enable a metadata source"));
 }

@@ -17,6 +17,10 @@ CREATE TABLE IF NOT EXISTS books (
     publisher TEXT,
     language TEXT,
     isbn TEXT,
+    rating REAL,
+    pubdate TEXT,
+    comments TEXT,
+    identifiers TEXT NOT NULL DEFAULT '{}',
     cover TEXT,
     added_at TEXT NOT NULL
 );
@@ -62,7 +66,7 @@ impl Index {
             let columns: Vec<String> = stmt
                 .query_map([], |row| row.get::<_, String>(1))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            if !columns.iter().any(|c| c == "tags") {
+            if !columns.iter().any(|c| c == "tags") || !columns.iter().any(|c| c == "comments") {
                 conn.execute_batch("DROP TABLE IF EXISTS formats; DROP TABLE IF EXISTS books;")?;
             }
         }
@@ -85,15 +89,26 @@ impl Index {
         serde_json::from_str::<Vec<String>>(text).unwrap_or_default()
     }
 
+    fn encode_identifiers(map: &std::collections::BTreeMap<String, String>) -> String {
+        serde_json::to_string(map).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    fn decode_identifiers(text: &str) -> std::collections::BTreeMap<String, String> {
+        serde_json::from_str(text).unwrap_or_default()
+    }
+
     fn insert_book(tx: &rusqlite::Transaction<'_>, book: &Book) -> Result<()> {
         tx.execute(
             "INSERT INTO books
-             (id, title, author, series, series_index, tags, year, publisher, language, isbn, cover, added_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             (id, title, author, series, series_index, tags, year, publisher, language, isbn,
+              rating, pubdate, comments, identifiers, cover, added_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
              ON CONFLICT(id) DO UPDATE SET
                  title = excluded.title, author = excluded.author, series = excluded.series,
                  series_index = excluded.series_index, tags = excluded.tags, year = excluded.year,
                  publisher = excluded.publisher, language = excluded.language, isbn = excluded.isbn,
+                 rating = excluded.rating, pubdate = excluded.pubdate, comments = excluded.comments,
+                 identifiers = excluded.identifiers,
                  cover = excluded.cover, added_at = excluded.added_at",
             params![
                 book.id,
@@ -106,6 +121,10 @@ impl Index {
                 book.meta.publisher,
                 book.meta.language,
                 book.meta.isbn,
+                book.meta.rating.map(f64::from),
+                book.meta.pubdate,
+                book.meta.comments,
+                Self::encode_identifiers(&book.meta.identifiers),
                 book.meta.cover,
                 book.added_at
             ],
@@ -160,15 +179,22 @@ impl Index {
                 publisher: row.get(7)?,
                 language: row.get(8)?,
                 isbn: row.get(9)?,
+                rating: row.get::<_, Option<f64>>(10)?.map(|v| v as f32),
+                pubdate: row.get(11)?,
+                comments: row.get(12)?,
+                identifiers: {
+                    let ids: String = row.get(13)?;
+                    Self::decode_identifiers(&ids)
+                },
                 legacy_tag: None,
-                cover: row.get(10)?,
+                cover: row.get(14)?,
             },
-            row.get(11)?,
+            row.get(15)?,
         ))
     }
 
     const SELECT_COLUMNS: &'static str =
-        "id, title, author, series, series_index, tags, year, publisher, language, isbn, cover, added_at";
+        "id, title, author, series, series_index, tags, year, publisher, language, isbn, rating, pubdate, comments, identifiers, cover, added_at";
 
     /// All books ordered by title then author, case-insensitively.
     pub fn list_books(&self) -> Result<Vec<Book>> {

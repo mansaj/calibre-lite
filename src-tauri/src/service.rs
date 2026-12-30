@@ -8,7 +8,8 @@ use calibre_lite_core::metadata_fetch::{self, FetchPolicy, HttpClient, UreqClien
 use calibre_lite_core::settings::{KeyringSecrets, SecretStore, SettingsStore};
 use calibre_lite_core::usb;
 use calibre_lite_core::{
-    AppSettings, Book, Candidate, CoreError, KindleSettings, Library, MetaPatch, TrashEntry,
+    AppSettings, Book, CoreError, FetchOutcome, KindleSettings, Library, MetaPatch,
+    MetadataSources, TrashEntry,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -544,19 +545,29 @@ impl Service {
         self.with_library(|lib| lib.update_meta(id, patch))
     }
 
-    /// Query Open Library (with Google Books fallback) for metadata candidates.
-    pub fn fetch_metadata(&self, id: &str) -> Result<Vec<Candidate>, CoreError> {
+    /// Query every enabled metadata source, returning ranked/merged candidates,
+    /// cover candidates and per-source failures (calibre-style download).
+    pub fn fetch_metadata(&self, id: &str) -> Result<FetchOutcome, CoreError> {
         let meta = self.with_library(|lib| {
             lib.get_book(id)?
                 .map(|b| b.meta)
                 .ok_or_else(|| CoreError::InvalidLibrary(format!("no such book: {id}")))
         })?;
-        metadata_fetch::fetch_candidates_with_policy(
+        let sources = self.settings()?.metadata_sources;
+        metadata_fetch::fetch_outcome(
             &meta,
             self.http.as_ref(),
             &self.fetch_policy,
             &self.fetch_throttle,
+            &sources,
         )
+    }
+
+    /// Persist which metadata download sources are enabled.
+    pub fn set_metadata_sources(&self, sources: MetadataSources) -> Result<(), CoreError> {
+        let mut settings = self.settings()?;
+        settings.metadata_sources = sources;
+        self.save_settings(&settings)
     }
 
     /// A cached small JPEG thumbnail of the book's cover as a `data:` URL.

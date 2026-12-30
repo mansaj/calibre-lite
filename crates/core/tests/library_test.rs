@@ -449,3 +449,115 @@ fn bulk_update_rejects_empty_and_unknown_selections_atomically() {
     let book = lib.get_book(&good).unwrap().unwrap();
     assert!(book.meta.tags.is_empty());
 }
+
+#[test]
+fn update_meta_handles_rating_pubdate_comments_and_identifiers() {
+    use std::collections::BTreeMap;
+    let tmp = TempDir::new().unwrap();
+    let src = copy_fixture("sample.epub", tmp.path());
+    let mut lib = Library::open(tmp.path().join("library")).unwrap();
+    let book = lib.import_files(&[src]).unwrap().remove(0);
+    let mut ids = BTreeMap::new();
+    ids.insert("isbn".to_string(), "9783161484100".to_string());
+    ids.insert("google".to_string(), "g1".to_string());
+    let updated = lib
+        .update_meta(
+            &book.id,
+            MetaPatch {
+                rating: Some(Some(4.5)),
+                pubdate: Some(Some("1921-05-01".to_string())),
+                comments: Some(Some("A great book".to_string())),
+                identifiers: Some(ids),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(updated.meta.rating, Some(4.5));
+    assert_eq!(updated.meta.pubdate.as_deref(), Some("1921-05-01"));
+    assert_eq!(updated.meta.year, Some(1921));
+    assert_eq!(updated.meta.comments.as_deref(), Some("A great book"));
+    assert_eq!(updated.meta.isbn.as_deref(), Some("9783161484100"));
+    assert_eq!(
+        updated.meta.identifiers.get("google").map(String::as_str),
+        Some("g1")
+    );
+    // Round-trip through the sidecar and index.
+    drop(lib);
+    let lib = Library::open(tmp.path().join("library")).unwrap();
+    let reloaded = lib.get_book(&book.id).unwrap().unwrap();
+    assert_eq!(reloaded.meta.rating, Some(4.5));
+    assert_eq!(reloaded.meta.pubdate.as_deref(), Some("1921-05-01"));
+    assert_eq!(reloaded.meta.comments.as_deref(), Some("A great book"));
+    assert_eq!(
+        reloaded.meta.identifiers.get("isbn").map(String::as_str),
+        Some("9783161484100")
+    );
+}
+
+#[test]
+fn update_meta_rejects_bad_rating_pubdate_and_identifier_keys() {
+    let tmp = TempDir::new().unwrap();
+    let src = copy_fixture("sample.epub", tmp.path());
+    let mut lib = Library::open(tmp.path().join("library")).unwrap();
+    let book = lib.import_files(&[src]).unwrap().remove(0);
+    for patch in [
+        MetaPatch {
+            rating: Some(Some(7.0)),
+            ..Default::default()
+        },
+        MetaPatch {
+            rating: Some(Some(f32::NAN)),
+            ..Default::default()
+        },
+        MetaPatch {
+            pubdate: Some(Some("20-1".into())),
+            ..Default::default()
+        },
+        MetaPatch {
+            pubdate: Some(Some("1921-13".into())),
+            ..Default::default()
+        },
+    ] {
+        let err = lib.update_meta(&book.id, patch).unwrap_err();
+        assert!(matches!(err, CoreError::InvalidLibrary(_)), "{err}");
+    }
+    let mut ids = std::collections::BTreeMap::new();
+    ids.insert("bad key".to_string(), "x".to_string());
+    let err = lib
+        .update_meta(
+            &book.id,
+            MetaPatch {
+                identifiers: Some(ids),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(err, CoreError::InvalidLibrary(_)));
+    // Clearing works.
+    let cleared = lib
+        .update_meta(
+            &book.id,
+            MetaPatch {
+                rating: Some(Some(4.0)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(cleared.meta.rating, Some(4.0));
+    let cleared = lib
+        .update_meta(
+            &book.id,
+            MetaPatch {
+                rating: Some(None),
+                pubdate: Some(None),
+                comments: Some(None),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(
+        cleared.meta.rating.is_none()
+            && cleared.meta.pubdate.is_none()
+            && cleared.meta.comments.is_none()
+    );
+}

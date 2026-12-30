@@ -1,6 +1,7 @@
 <script lang="ts">
   import { bookTags, type Book } from "../filter";
   import { formatBytes, primaryFile } from "../library";
+  import { formatPubdate, formatRating } from "../metadata";
   import Icon from "./Icon.svelte";
 
   let {
@@ -75,6 +76,10 @@
     </dd>
     <dt>Year</dt>
     <dd>{book.meta.year ?? "—"}</dd>
+    <dt>Rating</dt>
+    <dd>{formatRating(book.meta.rating) || "—"}</dd>
+    <dt>Pubdate</dt>
+    <dd>{formatPubdate(book.meta.pubdate, book.meta.year) || "—"}</dd>
     <dt>Publisher</dt>
     <dd>{book.meta.publisher ?? "—"}</dd>
     <dt>Language</dt>
@@ -83,6 +88,10 @@
     <dd>{book.meta.isbn ?? "—"}</dd>
     <dt>Added</dt>
     <dd>{book.added_at.slice(0, 10)}</dd>
+    {#if book.meta.comments}
+      <dt>Comments</dt>
+      <dd>{book.meta.comments.length > 240 ? `${book.meta.comments.slice(0, 240)}…` : book.meta.comments}</dd>
+    {/if}
   </dl>
 
   <div class="drawer-section">

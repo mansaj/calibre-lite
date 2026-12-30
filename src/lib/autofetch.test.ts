@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { emptyFieldPatch, needsAutoFetch, runAutoFetch } from "./autofetch";
-import type { Book, Candidate } from "./filter";
+import type { Book, Candidate, FetchOutcome } from "./filter";
 
 const book = (overrides: Partial<Book["meta"]> = {}, id = "b1"): Book => ({
   id,
@@ -13,13 +13,28 @@ const candidate: Candidate = {
   title: "Fetched Title",
   author: "Ada Author",
   year: 1921,
-  source: "openlibrary",
+  source: "googlebooks",
   tags: ["Fiction"],
   publisher: "Acme Press",
   language: "en",
   isbn: "9783161484100",
+  series: "Saga",
+  series_index: 2,
+  rating: 4.5,
+  pubdate: "1921-05-01",
+  comments: "A great book",
+  identifiers: { isbn: "9783161484100", google: "g1" },
   cover_url: "https://example.test/cover.jpg",
+  sources: ["Google Books"],
+  has_cover: true,
+  has_summary: true,
 };
+
+const outcome = (candidates: Candidate[], covers: FetchOutcome["covers"] = []): FetchOutcome => ({
+  candidates,
+  covers,
+  errors: [],
+});
 
 describe("auto-fetch helpers", () => {
   it("identifies books with a missing author", () => {
@@ -29,14 +44,22 @@ describe("auto-fetch helpers", () => {
   });
 
   it("fills only empty fields and never overwrites existing metadata", () => {
-    const existing = book({ title: "Keep Me", year: 2000, tags: ["Old"] });
+    const existing = book({ title: "Keep Me", year: 2000, tags: ["Old"], isbn: "316148410X" });
     const patch = emptyFieldPatch(existing, candidate);
     expect(patch).toEqual({
       author: "Ada Author",
       publisher: "Acme Press",
       language: "en",
-      isbn: "9783161484100",
+      series: "Saga",
+      series_index: 2,
+      rating: 4.5,
+      pubdate: "1921-05-01",
+      comments: "A great book",
+      identifiers: { isbn: "316148410X", google: "g1" },
     });
+    expect(patch.title).toBeUndefined();
+    expect(patch.tags).toBeUndefined();
+    expect(patch.year).toBeUndefined();
     expect(emptyFieldPatch(book({ title: "" }), candidate).title).toBe("Fetched Title");
   });
 });
@@ -47,10 +70,23 @@ describe("runAutoFetch", () => {
     const api = {
       fetchMetadata: vi
         .fn()
-        .mockResolvedValueOnce([candidate])
+        .mockResolvedValueOnce(
+          outcome([candidate], [
+            {
+              source: "openlibrary",
+              label: "Open Library",
+              url: "https://covers.openlibrary.org/b/id/1-L.jpg",
+              width: 600,
+              height: 900,
+              preview: "data:image/jpeg;base64,AAA",
+            },
+          ]),
+        )
         .mockRejectedValueOnce(new Error("Open Library is rate limiting requests"))
-        .mockResolvedValueOnce([]),
-      updateBook: vi.fn().mockResolvedValue({ ...book({}, "b1"), meta: { ...book({}, "b1").meta, author: "Ada Author" } }),
+        .mockResolvedValueOnce(outcome([])),
+      updateBook: vi
+        .fn()
+        .mockResolvedValue({ ...book({}, "b1"), meta: { ...book({}, "b1").meta, author: "Ada Author" } }),
       applyCoverUrl: vi.fn().mockResolvedValue({
         book: book({ author: "Ada Author" }, "b1"),
         cover_applied: true,
@@ -67,8 +103,25 @@ describe("runAutoFetch", () => {
       "3/3:skipped:No candidates found",
     ]);
     expect(summary).toEqual({ filled: 1, skipped: 1, failed: 1 });
-    expect(api.fetchMetadata).toHaveBeenCalledTimes(3); // b4 skipped (has author)
+    expect(api.fetchMetadata).toHaveBeenCalledTimes(3);
     expect(api.updateBook).toHaveBeenCalledWith("b1", expect.objectContaining({ author: "Ada Author" }));
+    expect(api.applyCoverUrl).toHaveBeenCalledWith(
+      "b1",
+      "https://covers.openlibrary.org/b/id/1-L.jpg",
+    );
+  });
+
+  it("falls back to the candidate cover when no cover options were produced", async () => {
+    const api = {
+      fetchMetadata: vi.fn().mockResolvedValue(outcome([candidate])),
+      updateBook: vi.fn().mockResolvedValue(book({ author: "Ada Author" })),
+      applyCoverUrl: vi.fn().mockResolvedValue({
+        book: book({ author: "Ada Author" }),
+        cover_applied: true,
+        cover_error: null,
+      }),
+    };
+    await runAutoFetch([book()], api, () => {});
     expect(api.applyCoverUrl).toHaveBeenCalledWith("b1", "https://example.test/cover.jpg");
   });
 });

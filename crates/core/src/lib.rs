@@ -22,6 +22,7 @@ pub use calibre::CalibreImportResult;
 pub use error::{CoreError, Result};
 pub use library::Library;
 pub use types::{
-    AppSettings, Book, BookId, BookMeta, Candidate, CoverImage, Extracted, FormatFile,
-    KindleSettings, MetaPatch, Sidecar, TrashEntry, TrashManifest,
+    AppSettings, Book, BookId, BookMeta, Candidate, CoverImage, CoverOption, Extracted,
+    FetchOutcome, FormatFile, KindleSettings, MetaPatch, MetadataSources, Sidecar, SourceFailure,
+    TrashEntry, TrashManifest,
 };

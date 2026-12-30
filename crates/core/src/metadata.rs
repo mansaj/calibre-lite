@@ -73,6 +73,40 @@ fn read_zip_entry<R: Read + Seek>(
     }
 }
 
+fn apply_parsed_meta(meta: &mut BookMeta, parsed: &OpfInfo, include_keywords: bool) {
+    meta.publisher = parsed.publisher.clone();
+    meta.language = parsed.language.clone();
+    meta.year = parsed.date.as_deref().and_then(util::year_from_date);
+    if let Some(date) = parsed.date.as_deref().and_then(util::date_string) {
+        meta.pubdate = Some(date);
+    }
+    let mut tags = parsed.subjects.clone();
+    if include_keywords {
+        tags.extend(parsed.keywords.iter().flat_map(|k| util::split_tags(k)));
+    } else {
+        tags.extend(parsed.keywords.clone());
+    }
+    meta.tags = util::clean_tags(tags);
+    meta.rating = parsed.rating;
+    meta.comments = parsed
+        .description
+        .as_deref()
+        .map(util::strip_html)
+        .filter(|c| !c.is_empty());
+    let identifiers = util::collect_identifiers(&parsed.identifiers);
+    if let Some(isbn) = identifiers.get("isbn") {
+        meta.isbn = Some(isbn.clone());
+    } else {
+        meta.isbn = parsed.identifiers.iter().find_map(|i| util::clean_isbn(i));
+    }
+    meta.identifiers = identifiers;
+    if let Some(isbn) = &meta.isbn {
+        meta.identifiers
+            .entry("isbn".to_string())
+            .or_insert_with(|| isbn.clone());
+    }
+}
+
 fn extract_epub(path: &Path) -> Result<Extracted> {
     let mut archive = open_zip(path)?;
     // A zip without a readable package document (for example a DRM-stripped file)
@@ -89,16 +123,18 @@ fn extract_epub(path: &Path) -> Result<Extracted> {
     let parsed = parse_opf(&opf);
     let title = parsed
         .title
+        .clone()
         .filter(|t| !t.trim().is_empty())
         .unwrap_or_else(|| util::title_from_filename(path));
     let author = parsed
         .creator
+        .clone()
         .filter(|a| !a.trim().is_empty())
         .unwrap_or_else(|| "Unknown author".to_string());
 
     // Resolve and read the cover image, when one is declared.
     let mut cover = None;
-    if let Some(href) = parsed.cover_href {
+    if let Some(href) = parsed.cover_href.clone() {
         let cover_path = util::resolve_zip_href(&opf_path, &href);
         if let Ok(entry) = archive.by_name(&cover_path) {
             let mut data = Vec::new();
@@ -111,13 +147,7 @@ fn extract_epub(path: &Path) -> Result<Extracted> {
     }
 
     let mut meta = BookMeta::new(title, author);
-    meta.publisher = parsed.publisher.clone();
-    meta.language = parsed.language.clone();
-    meta.year = parsed.date.as_deref().and_then(util::year_from_date);
-    let mut tags = parsed.subjects.clone();
-    tags.extend(parsed.keywords.clone());
-    meta.tags = util::clean_tags(tags);
-    meta.isbn = parsed.identifiers.iter().find_map(|i| util::clean_isbn(i));
+    apply_parsed_meta(&mut meta, &parsed, false);
     Ok(Extracted { meta, cover })
 }
 
@@ -166,7 +196,7 @@ fn attr_value(attr: &quick_xml::events::attributes::Attribute) -> Option<String>
         .map(|v| v.into_owned())
 }
 
-#[derive(Default, Debug, PartialEq, Eq)]
+#[derive(Default, Debug, PartialEq)]
 struct OpfInfo {
     title: Option<String>,
     creator: Option<String>,
@@ -176,6 +206,8 @@ struct OpfInfo {
     subjects: Vec<String>,
     keywords: Vec<String>,
     identifiers: Vec<String>,
+    description: Option<String>,
+    rating: Option<f32>,
     cover_href: Option<String>,
 }
 
@@ -183,6 +215,7 @@ fn parse_opf(xml: &str) -> OpfInfo {
     let mut reader = Reader::from_str(xml);
     let mut info = OpfInfo::default();
     let mut cover_id: Option<String> = None;
+    let mut rating: Option<f32> = None;
     let mut manifest: Vec<(String, String, String)> = Vec::new(); // (id, href, properties)
     let mut current: Option<&'static str> = None;
     let mut text_buf = String::new();
@@ -222,18 +255,30 @@ fn parse_opf(xml: &str) -> OpfInfo {
                     current = Some("identifier");
                     text_buf.clear();
                 }
-                "meta" => handle_meta_attrs(&e, &mut cover_id),
+                "description" => {
+                    current = Some("description");
+                    text_buf.clear();
+                }
+                "meta" => handle_meta_attrs(&e, &mut cover_id, &mut rating),
                 "item" => handle_item_attrs(&e, &mut manifest),
                 _ => {}
             },
             Ok(Event::Empty(e)) => match local_name(e.name().as_ref()) {
-                "meta" => handle_meta_attrs(&e, &mut cover_id),
+                "meta" => handle_meta_attrs(&e, &mut cover_id, &mut rating),
                 "item" => handle_item_attrs(&e, &mut manifest),
                 _ => {}
             },
             Ok(Event::Text(t)) => {
                 if current.is_some() {
                     text_buf.push_str(&t.xml10_content());
+                }
+            }
+            Ok(Event::GeneralRef(e)) => {
+                if current.is_some() {
+                    match e.resolve_char_ref() {
+                        Ok(Some(ch)) => text_buf.push(ch),
+                        _ => text_buf.push_str(&util::xml_entity(&e)),
+                    }
                 }
             }
             Ok(Event::End(e)) => {
@@ -251,6 +296,7 @@ fn parse_opf(xml: &str) -> OpfInfo {
                             | "subject"
                             | "keywords"
                             | "identifier"
+                            | "description"
                     )
                 {
                     let which = current.take();
@@ -271,6 +317,9 @@ fn parse_opf(xml: &str) -> OpfInfo {
                             Some("subject") => info.subjects.push(trimmed),
                             Some("keywords") => info.keywords.push(trimmed),
                             Some("identifier") => info.identifiers.push(trimmed),
+                            Some("description") if info.description.is_none() => {
+                                info.description = Some(trimmed)
+                            }
                             _ => {}
                         }
                     }
@@ -296,10 +345,15 @@ fn parse_opf(xml: &str) -> OpfInfo {
             info.cover_href = Some(href.clone());
         }
     }
+    info.rating = rating;
     info
 }
 
-fn handle_meta_attrs(e: &quick_xml::events::BytesStart, cover_id: &mut Option<String>) {
+fn handle_meta_attrs(
+    e: &quick_xml::events::BytesStart,
+    cover_id: &mut Option<String>,
+    rating: &mut Option<f32>,
+) {
     let mut name_attr: Option<String> = None;
     let mut content_attr: Option<String> = None;
     for attr in e.attributes().flatten() {
@@ -309,8 +363,14 @@ fn handle_meta_attrs(e: &quick_xml::events::BytesStart, cover_id: &mut Option<St
             _ => {}
         }
     }
-    if name_attr.as_deref() == Some("cover") {
-        *cover_id = content_attr;
+    match name_attr.as_deref() {
+        Some("cover") => *cover_id = content_attr,
+        Some("calibre:rating") => {
+            if let Some(value) = content_attr.and_then(|c| c.trim().parse::<f32>().ok()) {
+                *rating = Some((value / 2.0).clamp(0.0, 5.0));
+            }
+        }
+        _ => {}
     }
 }
 
@@ -349,20 +409,16 @@ fn extract_docx(path: &Path) -> Result<Extracted> {
     let parsed = parse_opf(&core);
     let title = parsed
         .title
+        .clone()
         .filter(|t| !t.trim().is_empty())
         .unwrap_or_else(|| util::title_from_filename(path));
     let author = parsed
         .creator
+        .clone()
         .filter(|a| !a.trim().is_empty())
         .unwrap_or_else(|| "Unknown author".to_string());
     let mut meta = BookMeta::new(title, author);
-    meta.publisher = parsed.publisher.clone();
-    meta.language = parsed.language.clone();
-    meta.year = parsed.date.as_deref().and_then(util::year_from_date);
-    let mut tags = parsed.subjects.clone();
-    tags.extend(parsed.keywords.iter().flat_map(|k| util::split_tags(k)));
-    meta.tags = util::clean_tags(tags);
-    meta.isbn = parsed.identifiers.iter().find_map(|i| util::clean_isbn(i));
+    apply_parsed_meta(&mut meta, &parsed, true);
     Ok(Extracted { meta, cover: None })
 }
 
@@ -412,6 +468,7 @@ fn extract_pdf(path: &Path) -> Result<Extracted> {
     }
     meta.tags = util::clean_tags(tags);
     meta.year = created.as_deref().and_then(util::year_from_date);
+    meta.pubdate = created.as_deref().and_then(util::date_string);
     Ok(Extracted { meta, cover: None })
 }
 

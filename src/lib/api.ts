@@ -5,7 +5,8 @@ import type {
   ApplyOutcome,
   Book,
   CalibreOutcome,
-  Candidate,
+  FetchOutcome,
+  MetadataSources,
   DuplicateGroup,
   ImportOutcome,
   KindleSettings,
@@ -36,7 +37,9 @@ export const deleteBooks = (ids: string[]) =>
 export const updateBooks = (ids: string[], patch: MetaPatch) =>
   invoke<Book[]>("update_books", { ids, patch });
 export const fetchMetadata = (id: string) =>
-  invoke<Candidate[]>("fetch_metadata", { id });
+  invoke<FetchOutcome>("fetch_metadata", { id });
+export const setMetadataSources = (sources: MetadataSources) =>
+  invoke<void>("set_metadata_sources", { sources });
 export const applyCoverUrl = (id: string, url: string) =>
   invoke<ApplyOutcome>("apply_cover_url", { id, url });
 export const getSettings = () => invoke<AppSettingsView>("get_settings");

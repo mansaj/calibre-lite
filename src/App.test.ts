@@ -608,7 +608,20 @@ describe("v0.3 features", () => {
       cover_url: "https://covers.openlibrary.org/b/id/12345-L.jpg",
       cover_preview: "data:image/png;base64,AAAA",
     };
-    vi.mocked(api.fetchMetadata).mockResolvedValue([candidate]);
+    vi.mocked(api.fetchMetadata).mockResolvedValue({
+      candidates: [{ ...candidate, identifiers: { isbn: candidate.isbn }, has_cover: true, has_summary: true }],
+      covers: [
+        {
+          source: "openlibrary",
+          label: "Open Library",
+          url: candidate.cover_url,
+          width: 600,
+          height: 900,
+          preview: candidate.cover_preview,
+        },
+      ],
+      errors: [],
+    });
     const updated: Book = {
       ...book,
       meta: { ...book.meta, year: 1921, tags: ["Fiction"], language: "en", isbn: "9783161484100" },
@@ -628,10 +641,8 @@ describe("v0.3 features", () => {
     await fireEvent.click(publisherBox);
     const tagsBox = within(sheet).getByLabelText("Use suggested Tags") as HTMLInputElement;
     expect(tagsBox.checked).toBe(true);
-    const coverBox = within(sheet).getByLabelText("Replace cover") as HTMLInputElement;
-    expect(coverBox.checked).toBe(true);
     expect(
-      (within(sheet).getByAltText("Suggested cover") as HTMLImageElement).getAttribute("src"),
+      (within(sheet).getByAltText("Open Library cover") as HTMLImageElement).getAttribute("src"),
     ).toBe("data:image/png;base64,AAAA");
 
     await fireEvent.click(within(sheet).getByRole("button", { name: /Apply selected/ }));
@@ -640,7 +651,7 @@ describe("v0.3 features", () => {
         tags: ["Fiction"],
         year: 1921,
         language: "en",
-        isbn: "9783161484100",
+        identifiers: { isbn: "9783161484100" },
       }),
     );
     await waitFor(() =>
@@ -658,7 +669,20 @@ describe("v0.3 features", () => {
       source: "openlibrary",
       cover_url: "https://covers.openlibrary.org/b/id/1-L.jpg",
     };
-    vi.mocked(api.fetchMetadata).mockResolvedValue([candidate]);
+    vi.mocked(api.fetchMetadata).mockResolvedValue({
+      candidates: [{ ...candidate, has_cover: true, sources: ["Open Library"] }],
+      covers: [
+        {
+          source: "openlibrary",
+          label: "Open Library",
+          url: "https://covers.openlibrary.org/b/id/1-L.jpg",
+          width: 100,
+          height: 150,
+          preview: "data:image/jpeg;base64,AAAA",
+        },
+      ],
+      errors: [],
+    });
     const updated: Book = { ...book, meta: { ...book.meta, title: "Fresh Title" } };
     vi.mocked(api.updateBook).mockResolvedValue(updated);
     vi.mocked(api.applyCoverUrl).mockResolvedValue({
@@ -672,8 +696,7 @@ describe("v0.3 features", () => {
     const titleBox = (await waitFor(() =>
       within(sheet).getByLabelText("Use suggested Title"),
     )) as HTMLInputElement;
-    expect(titleBox.checked).toBe(false);
-    await fireEvent.click(titleBox);
+    expect(titleBox.checked).toBe(true);
     await fireEvent.click(within(sheet).getByRole("button", { name: /Apply selected/ }));
     await waitFor(() => expect(api.updateBook).toHaveBeenCalledWith(book.id, { title: "Fresh Title" }));
     await waitFor(() => expect(screen.getByText(/cover skipped/)).toBeTruthy());
@@ -689,7 +712,7 @@ describe("v0.3 features", () => {
     await fireEvent.click(screen.getByRole("button", { name: "More actions" }));
     await fireEvent.click(screen.getByRole("menuitem", { name: "Settings" }));
     const sheet = await waitFor(() => screen.getByRole("dialog", { name: "Settings" }));
-    const toggle = within(sheet).getByRole("switch");
+    const toggle = within(sheet).getByRole("switch", { name: "Auto-fetch metadata for new imports" });
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     await fireEvent.click(toggle);
     await waitFor(() => expect(api.setAutoFetchMetadata).toHaveBeenCalledWith(true));
@@ -817,7 +840,9 @@ describe("v0.4 studio", () => {
       year: 1999,
       source: "openlibrary",
     };
-    vi.mocked(api.fetchMetadata).mockResolvedValueOnce([candidate]).mockResolvedValueOnce([]);
+    vi.mocked(api.fetchMetadata)
+      .mockResolvedValueOnce({ candidates: [{ ...candidate, sources: ["Open Library"] }], covers: [], errors: [] })
+      .mockResolvedValueOnce({ candidates: [], covers: [], errors: [] });
     vi.mocked(api.updateBook).mockResolvedValue({
       ...bookOne,
       meta: { ...bookOne.meta, year: 1999 },
@@ -832,7 +857,7 @@ describe("v0.4 studio", () => {
     const first = await waitFor(() =>
       screen.getByRole("dialog", { name: "Metadata review · 1 of 2" }),
     );
-    await waitFor(() => expect(within(first).getByLabelText("Use suggested Year")).toBeTruthy());
+    await waitFor(() => expect(within(first).getByLabelText("Use suggested Pubdate")).toBeTruthy());
     await fireEvent.click(within(first).getByRole("button", { name: /Apply & next/ }));
     await waitFor(() =>
       expect(api.updateBook).toHaveBeenCalledWith("book-1", { year: 1999 }),
@@ -908,16 +933,20 @@ describe("v0.5 background jobs, trash and search", () => {
     vi.mocked(dialog.pickFiles).mockResolvedValue(["/tmp/plain.epub"]);
     vi.mocked(api.importFiles).mockResolvedValue({ books: [unknownBook], auto_fetched: 0 });
     vi.mocked(api.fetchMetadata)
-      .mockResolvedValueOnce([
-        {
-          title: "Plain Import",
-          author: "Ada Author",
-          year: 1921,
-          source: "openlibrary",
-          publisher: "Acme Press",
-          cover_url: "https://example.test/c.jpg",
-        },
-      ])
+      .mockResolvedValueOnce({
+        candidates: [
+          {
+            title: "Plain Import",
+            author: "Ada Author",
+            year: 1921,
+            source: "openlibrary",
+            publisher: "Acme Press",
+            cover_url: "https://example.test/c.jpg",
+          },
+        ],
+        covers: [],
+        errors: [],
+      })
       .mockRejectedValueOnce(new Error("Open Library is rate limiting requests"));
     vi.mocked(api.updateBook).mockResolvedValue({
       ...unknownBook,

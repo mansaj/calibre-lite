@@ -1,6 +1,7 @@
 //! Domain types shared by the library, the index and the UI boundary.
 
 use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::BTreeMap;
 
 /// Distinguish "field absent" (`None`) from JSON `null` (`Some(None)`), so
 /// `{"series": null}` clears a field while `{}` leaves it unchanged.
@@ -34,6 +35,14 @@ pub struct BookMeta {
     pub language: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isbn: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pubdate: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comments: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub identifiers: BTreeMap<String, String>,
     /// v0.3 sidecars stored one `tag`; fold it into `tags` on load and never write it.
     #[serde(rename = "tag", default, skip_serializing_if = "Option::is_none")]
     pub legacy_tag: Option<String>,
@@ -54,6 +63,10 @@ impl Default for BookMeta {
             publisher: None,
             language: None,
             isbn: None,
+            rating: None,
+            pubdate: None,
+            comments: None,
+            identifiers: BTreeMap::new(),
             legacy_tag: None,
             cover: None,
         }
@@ -120,6 +133,14 @@ pub struct MetaPatch {
     pub language: Option<Option<String>>,
     #[serde(default, deserialize_with = "double_option")]
     pub isbn: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub rating: Option<Option<f32>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub pubdate: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub comments: Option<Option<String>>,
+    #[serde(default)]
+    pub identifiers: Option<BTreeMap<String, String>>,
     /// Deprecated single-tag patch kept for old callers: maps onto `tags`.
     #[serde(default, deserialize_with = "double_option")]
     pub tag: Option<Option<String>>,
@@ -147,14 +168,14 @@ pub struct CoverImage {
     pub data: Vec<u8>,
 }
 
-/// A metadata candidate returned by a bibliographic source.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A metadata candidate returned by a bibliographic source (merged across sources).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Candidate {
     pub title: String,
     pub author: String,
     pub year: Option<i32>,
+    /// Primary source key (kept for compatibility; `sources` lists every contributor).
     pub source: String,
-    /// Subject/category suggestions, capped by the parsers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -163,12 +184,83 @@ pub struct Candidate {
     pub language: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isbn: Option<String>,
-    /// Full-size cover URL on the source site, when the candidate has a cover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series_index: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pubdate: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comments: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub identifiers: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover_url: Option<String>,
-    /// Small cover preview inlined as a `data:` URL by fetch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub field_sources: BTreeMap<String, String>,
+    #[serde(default)]
+    pub has_cover: bool,
+    #[serde(default)]
+    pub has_summary: bool,
+    #[serde(default)]
+    pub relevance: u32,
+}
+
+/// One downloadable cover candidate from a source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoverOption {
+    /// Source key: `openlibrary` or `googlebooks`.
+    pub source: String,
+    /// Human label, e.g. "Open Library" or "Open Library (ISBN)".
+    pub label: String,
+    pub url: String,
+    pub width: u32,
+    pub height: u32,
+    /// Small JPEG preview as a `data:` URL.
+    pub preview: String,
+}
+
+/// A metadata source that failed during a fetch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceFailure {
+    pub source: String,
+    pub message: String,
+}
+
+/// Everything a metadata download produces for one book.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FetchOutcome {
+    pub candidates: Vec<Candidate>,
+    pub covers: Vec<CoverOption>,
+    pub errors: Vec<SourceFailure>,
+}
+
+/// Which bibliographic sources are enabled.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetadataSources {
+    #[serde(default = "default_true")]
+    pub google_books: bool,
+    #[serde(default = "default_true")]
+    pub open_library: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for MetadataSources {
+    fn default() -> Self {
+        Self {
+            google_books: true,
+            open_library: true,
+        }
+    }
 }
 
 /// Kindle delivery settings, minus the SMTP password which lives in the OS keychain.
@@ -211,6 +303,9 @@ pub struct AppSettings {
     /// Folder watched for new book files (imported automatically).
     #[serde(default)]
     pub watch_folder: Option<String>,
+    /// Enabled metadata download sources.
+    #[serde(default)]
+    pub metadata_sources: MetadataSources,
 }
 
 impl Default for AppSettings {
@@ -221,6 +316,7 @@ impl Default for AppSettings {
             max_attachment_bytes: default_max_attachment_bytes(),
             auto_fetch_metadata: false,
             watch_folder: None,
+            metadata_sources: MetadataSources::default(),
         }
     }
 }

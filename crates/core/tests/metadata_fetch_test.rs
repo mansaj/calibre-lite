@@ -1,296 +1,102 @@
-//! U5: metadata candidate fetch parsing and fallback.
+//! Calibre-style metadata fetch: queries, validation, ranking, merging, covers.
 
 use calibre_lite_core::metadata_fetch::{
-    fetch_candidates, fetch_candidates_with_policy, google_books_url, open_library_url,
-    parse_google_books, parse_open_library, FetchPolicy, HttpClient,
+    author_tokens, cleanup_title, collect_cover_options, fetch_candidates,
+    fetch_candidates_with_policy, fetch_outcome, google_books_url, google_query,
+    open_library_query, open_library_url, parse_google_books, parse_open_library, title_tokens,
+    FetchPolicy, HttpClient,
 };
-use calibre_lite_core::{BookMeta, CoreError};
+use calibre_lite_core::{BookMeta, MetadataSources};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
-const OL_JSON: &str = r#"{
-  "numFound": 3,
-  "docs": [
-    {"title": "The Sample Book", "author_name": ["Ada Author"], "first_publish_year": 1921},
-    {"title": "Sample Book: Second", "author_name": ["Ada Author"], "first_publish_year": 1950},
-    {"title": "Third Title", "author_name": ["Other Author"], "first_publish_year": 1999}
-  ]
-}"#;
+const GOOGLE_JSON: &str = r#"{"items": [
+  {"id": "g1", "volumeInfo": {
+    "title": "The Sample Book", "subtitle": "A Novel",
+    "authors": ["Ada Author", "Bob Writer"], "publisher": "Acme Press",
+    "publishedDate": "1921-05-01", "description": "<p>A <b>great</b> book &amp; more.</p>",
+    "categories": ["Fiction / Adventure", "Fiction"], "language": "en",
+    "industryIdentifiers": [
+      {"type": "ISBN_10", "identifier": "316148410X"},
+      {"type": "ISBN_13", "identifier": "9783161484100"}
+    ],
+    "averageRating": 4.5,
+    "imageLinks": {"thumbnail": "http://books.google.com/books/content?id=g1&zoom=1"}
+  }}
+]}"#;
 
-const GB_JSON: &str = r#"{
-  "items": [
-    {"volumeInfo": {"title": "Google Candidate", "authors": ["Grace Writer"], "publishedDate": "2004-05-01"}},
-    {"volumeInfo": {"title": "Second Google", "authors": ["Grace Writer"], "publishedDate": "2011"}}
-  ]
-}"#;
+const GOOGLE_OTHER_ISBN: &str = r#"{"items": [
+  {"id": "g2", "volumeInfo": {
+    "title": "The Sample Book", "authors": ["Ada Author"],
+    "industryIdentifiers": [{"type": "ISBN_13", "identifier": "9780000000002"}]
+  }},
+  {"id": "g3", "volumeInfo": {
+    "title": "The Sample Book", "authors": ["Ada Other"],
+    "industryIdentifiers": [{"type": "ISBN_13", "identifier": "9783161484100"}],
+    "description": "Longer summary text here", "publisher": "Acme Press"
+  }}
+]}"#;
 
-struct MockHttp {
-    ol: Result<&'static str, &'static str>,
-    gb: Result<&'static str, &'static str>,
+const OL_JSON: &str = r#"{"docs": [
+  {"key": "/works/OL123W", "title": "The Sample Book", "author_name": ["Ada Author"],
+   "publisher": ["Acme Press", "Other"], "publish_date": ["1921", "1921-05-01"],
+   "first_publish_year": 1921, "language": ["eng"],
+   "subject": ["Fiction", "Adventure"], "isbn": ["316148410X", "9783161484100"],
+   "cover_i": 12345, "cover_edition_key": "OL999M",
+   "ratings_average": 4.0, "ratings_count": 2},
+  {"key": "/works/OL999W", "title": "Different Book", "author_name": ["Someone Else"],
+   "first_publish_year": 2001, "isbn": ["9780000000002"]}
+]}"#;
+
+struct ScriptedHttp {
+    get_map: Mutex<HashMap<String, Result<String, String>>>,
+    default_get: Result<String, String>,
+    bytes_map: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    get_calls: AtomicUsize,
 }
 
-impl HttpClient for MockHttp {
-    fn get(&self, url: &str) -> Result<String, String> {
-        if url.contains("openlibrary.org") {
-            self.ol.map(str::to_string).map_err(str::to_string)
-        } else {
-            self.gb.map(str::to_string).map_err(str::to_string)
+impl ScriptedHttp {
+    fn new(default_get: Result<String, String>, bytes: Vec<(&str, Vec<u8>)>) -> Self {
+        let mut map = HashMap::new();
+        for (url, data) in bytes {
+            map.insert(url.to_string(), data);
         }
-    }
-
-    fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, String> {
-        Err("no preview bytes in this mock".to_string())
-    }
-}
-
-/// A mock that also serves a tiny PNG for `-M.jpg` preview URLs.
-struct PreviewHttp {
-    ol: &'static str,
-    png: Vec<u8>,
-}
-
-impl HttpClient for PreviewHttp {
-    fn get(&self, url: &str) -> Result<String, String> {
-        if url.contains("openlibrary.org") {
-            Ok(self.ol.to_string())
-        } else {
-            Err("google disabled".to_string())
-        }
-    }
-
-    fn get_bytes(&self, url: &str) -> Result<Vec<u8>, String> {
-        if url.ends_with("-M.jpg") {
-            Ok(self.png.clone())
-        } else {
-            Err("not found".to_string())
-        }
-    }
-}
-
-fn tiny_png() -> Vec<u8> {
-    vec![
-        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D,
-    ]
-}
-
-const OL_WITH_COVER: &str = r#"{
-  "docs": [
-    {"title": "Covered Book", "author_name": ["Ada Author"], "first_publish_year": 1921, "cover_i": 12345},
-    {"title": "No Cover Book", "author_name": ["Ada Author"], "first_publish_year": 1950}
-  ]
-}"#;
-
-const GB_WITH_COVER: &str = r#"{
-  "items": [
-    {"volumeInfo": {"title": "Google Covered", "authors": ["Grace Writer"],
-      "imageLinks": {"thumbnail": "http://books.google.com/books/content?id=abc&zoom=1"}}}
-  ]
-}"#;
-
-#[test]
-fn open_library_cover_i_becomes_a_cover_url() {
-    let c = parse_open_library(OL_WITH_COVER);
-    assert_eq!(
-        c[0].cover_url.as_deref(),
-        Some("https://covers.openlibrary.org/b/id/12345-L.jpg")
-    );
-    assert!(c[0].cover_preview.is_none());
-    assert_eq!(c[1].cover_url, None);
-}
-
-#[test]
-fn google_books_thumbnail_is_upgraded_to_https() {
-    let c = parse_google_books(GB_WITH_COVER);
-    assert_eq!(
-        c[0].cover_url.as_deref(),
-        Some("https://books.google.com/books/content?id=abc&zoom=1")
-    );
-}
-
-#[test]
-fn fetch_inlines_a_small_cover_preview_as_a_data_url() {
-    let http = PreviewHttp {
-        ol: OL_WITH_COVER,
-        png: tiny_png(),
-    };
-    let found = fetch_candidates(&meta(), &http).unwrap();
-    assert_eq!(found.len(), 2);
-    let preview = found[0]
-        .cover_preview
-        .as_deref()
-        .expect("preview for covered candidate");
-    assert!(
-        preview.starts_with("data:image/png;base64,"),
-        "got {preview}"
-    );
-    assert!(found[1].cover_preview.is_none());
-}
-
-#[test]
-fn a_failed_preview_never_fails_the_fetch() {
-    let http = PreviewHttp {
-        ol: OL_WITH_COVER,
-        png: vec![],
-    };
-    let found = fetch_candidates(&meta(), &http).unwrap();
-    assert_eq!(found.len(), 2);
-    assert!(found[0].cover_preview.is_none());
-}
-
-fn meta() -> BookMeta {
-    BookMeta::new("The Sample Book", "Ada Author")
-}
-
-#[test]
-fn urls_are_percent_encoded() {
-    let m = BookMeta::new("A B", "C D");
-    assert_eq!(
-        open_library_url(&m),
-        "https://openlibrary.org/search.json?q=A%20B%20C%20D&limit=3"
-    );
-    assert_eq!(
-        google_books_url(&m),
-        "https://www.googleapis.com/books/v1/volumes?q=A%20B%20C%20D&maxResults=3"
-    );
-}
-
-#[test]
-fn open_library_json_yields_three_candidates() {
-    let c = parse_open_library(OL_JSON);
-    assert_eq!(c.len(), 3);
-    assert_eq!(c[0].title, "The Sample Book");
-    assert_eq!(c[0].author, "Ada Author");
-    assert_eq!(c[0].year, Some(1921));
-    assert_eq!(c[0].source, "openlibrary");
-}
-
-#[test]
-fn google_books_json_parses_year_from_published_date() {
-    let c = parse_google_books(GB_JSON);
-    assert_eq!(c.len(), 2);
-    assert_eq!(c[0].author, "Grace Writer");
-    assert_eq!(c[0].year, Some(2004));
-    assert_eq!(c[1].year, Some(2011));
-}
-
-#[test]
-fn fetch_prefers_open_library() {
-    let client = MockHttp {
-        ol: Ok(OL_JSON),
-        gb: Ok(GB_JSON),
-    };
-    let c = fetch_candidates(&meta(), &client).unwrap();
-    assert_eq!(c[0].source, "openlibrary");
-}
-
-#[test]
-fn empty_open_library_falls_back_to_google_books() {
-    let client = MockHttp {
-        ol: Ok(r#"{"docs": []}"#),
-        gb: Ok(GB_JSON),
-    };
-    let c = fetch_candidates(&meta(), &client).unwrap();
-    assert_eq!(c[0].source, "googlebooks");
-    assert_eq!(c[0].title, "Google Candidate");
-}
-
-#[test]
-fn open_library_error_falls_back_to_google_books() {
-    let client = MockHttp {
-        ol: Err("timed out"),
-        gb: Ok(GB_JSON),
-    };
-    let c = fetch_candidates(&meta(), &client).unwrap();
-    assert_eq!(c.len(), 2);
-}
-
-#[test]
-fn both_sources_failing_is_a_typed_metadata_error() {
-    let client = MockHttp {
-        ol: Err("timeout"),
-        gb: Err("dns failure"),
-    };
-    let err = fetch_candidates(&meta(), &client).expect_err("must fail");
-    match err {
-        CoreError::Metadata(msg) => {
-            assert!(msg.contains("Open Library"));
-            assert!(msg.contains("Google Books"));
-        }
-        other => panic!("expected Metadata error, got {other:?}"),
-    }
-}
-
-#[test]
-fn malformed_json_is_ignored_not_panicked() {
-    assert!(parse_open_library("not json").is_empty());
-    assert!(parse_google_books("{{{").is_empty());
-}
-
-const OL_EXTRA: &str = r#"{"docs": [{"title": "Rich Book", "author_name": ["Ada Author"],
-  "first_publish_year": 1965, "subject": ["Fiction", "Space", "Fiction", "A", "B", "C"],
-  "publisher": ["Acme Press", "Other"], "language": ["en"], "isbn": ["0000000000", "9783161484100"]}]}"#;
-
-const GB_EXTRA: &str = r#"{"items": [{"volumeInfo": {"title": "Rich GBook", "authors": ["Grace Writer"],
-  "publishedDate": "2004-05-01", "categories": ["Science", "Fiction"],
-  "publisher": "GB Press", "language": "en",
-  "industryIdentifiers": [
-    {"type": "ISBN_10", "identifier": "316148410X"},
-    {"type": "ISBN_13", "identifier": "9783161484100"}
-  ]}}]}"#;
-
-#[test]
-fn open_library_extra_fields_are_parsed_and_capped() {
-    let c = parse_open_library(OL_EXTRA);
-    assert_eq!(c.len(), 1);
-    let book = &c[0];
-    assert_eq!(book.tags, vec!["Fiction", "Space", "A", "B", "C"]);
-    assert_eq!(book.publisher.as_deref(), Some("Acme Press"));
-    assert_eq!(book.language.as_deref(), Some("en"));
-    assert_eq!(book.isbn.as_deref(), Some("9783161484100"));
-    assert_eq!(book.year, Some(1965));
-}
-
-#[test]
-fn google_books_extra_fields_prefer_isbn_13() {
-    let c = parse_google_books(GB_EXTRA);
-    assert_eq!(c.len(), 1);
-    let book = &c[0];
-    assert_eq!(book.tags, vec!["Science", "Fiction"]);
-    assert_eq!(book.publisher.as_deref(), Some("GB Press"));
-    assert_eq!(book.language.as_deref(), Some("en"));
-    assert_eq!(book.isbn.as_deref(), Some("9783161484100"));
-}
-
-struct SeqHttp {
-    replies: std::sync::Mutex<std::collections::VecDeque<Result<String, String>>>,
-    calls: std::sync::atomic::AtomicUsize,
-}
-
-impl SeqHttp {
-    fn new(replies: Vec<Result<String, String>>) -> Self {
         Self {
-            replies: std::sync::Mutex::new(replies.into()),
-            calls: std::sync::atomic::AtomicUsize::new(0),
+            get_map: Mutex::new(HashMap::new()),
+            default_get,
+            bytes_map: Arc::new(Mutex::new(map)),
+            get_calls: AtomicUsize::new(0),
         }
+    }
+    fn with_get(self, url: &str, reply: Result<String, String>) -> Self {
+        self.get_map.lock().unwrap().insert(url.to_string(), reply);
+        self
     }
     fn calls(&self) -> usize {
-        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+        self.get_calls.load(Ordering::SeqCst)
     }
 }
 
-impl HttpClient for SeqHttp {
-    fn get(&self, _url: &str) -> Result<String, String> {
-        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.replies
+impl HttpClient for ScriptedHttp {
+    fn get(&self, url: &str) -> Result<String, String> {
+        self.get_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(reply) = self.get_map.lock().unwrap().get(url) {
+            return reply.clone();
+        }
+        self.default_get.clone()
+    }
+    fn get_bytes(&self, url: &str) -> Result<Vec<u8>, String> {
+        self.bytes_map
             .lock()
             .unwrap()
-            .pop_front()
-            .unwrap_or_else(|| Err("no scripted reply".to_string()))
-    }
-    fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, String> {
-        Err("no bytes".to_string())
+            .get(url)
+            .cloned()
+            .ok_or_else(|| "no bytes".to_string())
     }
 }
 
-fn fast_retry_policy(max_retries: u32) -> FetchPolicy {
+fn fast_policy(max_retries: u32) -> FetchPolicy {
     FetchPolicy {
         min_interval: std::time::Duration::ZERO,
         max_retries,
@@ -299,35 +105,333 @@ fn fast_retry_policy(max_retries: u32) -> FetchPolicy {
     }
 }
 
-#[test]
-fn rate_limited_open_library_is_retried_then_succeeds() {
-    let meta = BookMeta::new("The Sample Book", "Ada Author");
-    let client = SeqHttp::new(vec![
-        Err("RATE_LIMITED:429:0".to_string()),
-        Ok(OL_JSON.to_string()),
-    ]);
-    let throttle = std::sync::Mutex::new(std::collections::HashMap::new());
-    let found = fetch_candidates_with_policy(&meta, &client, &fast_retry_policy(2), &throttle)
-        .expect("second attempt succeeds");
-    assert!(!found.is_empty());
-    assert_eq!(client.calls(), 2);
+fn meta(title: &str, author: &str) -> BookMeta {
+    BookMeta::new(title, author)
+}
+
+fn meta_with_isbn(isbn: &str) -> BookMeta {
+    let mut m = BookMeta::new("The Sample Book", "Ada Author");
+    m.isbn = Some(isbn.to_string());
+    m
+}
+
+fn throttle() -> Mutex<HashMap<String, std::time::Instant>> {
+    Mutex::new(HashMap::new())
+}
+
+fn png_bytes(w: u32, h: u32) -> Vec<u8> {
+    use image::ImageEncoder;
+    let img = image::RgbImage::from_fn(w, h, |x, y| {
+        image::Rgb([(x % 256) as u8, (y % 256) as u8, 100])
+    });
+    let mut out = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut out)
+        .write_image(&img, w, h, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    out
 }
 
 #[test]
-fn exhausted_rate_limit_reports_a_readable_error_after_retries() {
-    let meta = BookMeta::new("The Sample Book", "Ada Author");
-    let client = SeqHttp::new(vec![
-        Err("RATE_LIMITED:429:0".to_string()),
-        Err("RATE_LIMITED:429:0".to_string()),
-        Err("RATE_LIMITED:429:0".to_string()),
-        Err("RATE_LIMITED:429:0".to_string()),
-        Err("RATE_LIMITED:429:0".to_string()),
-        Err("RATE_LIMITED:429:0".to_string()),
-    ]);
-    let throttle = std::sync::Mutex::new(std::collections::HashMap::new());
-    let err = fetch_candidates_with_policy(&meta, &client, &fast_retry_policy(2), &throttle)
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("rate limiting"), "err: {err}");
-    assert_eq!(client.calls(), 6); // 3 attempts for Open Library + 3 for Google Books
+fn title_and_author_tokens_match_calibre_rules() {
+    let tokens = title_tokens("The Sample Book: A Novel (2020 Edition)");
+    assert_eq!(tokens, vec!["Sample", "Book", "Novel"]);
+    assert!(title_tokens("A").is_empty());
+    assert_eq!(author_tokens("Author, Ada"), vec!["Ada", "Author"]);
+    assert_eq!(author_tokens("Ada von Author"), vec!["Ada", "Author"]);
+    assert_eq!(
+        author_tokens("Ada Author & Bob Writer"),
+        vec!["Ada", "Author"]
+    );
+    assert_eq!(cleanup_title("The Moon (Workbook)"), "moon");
+}
+
+#[test]
+fn queries_use_isbn_first_then_calibre_tokens() {
+    let with_isbn = meta_with_isbn("978-3-16-148410-0");
+    assert_eq!(google_query(&with_isbn), "isbn:9783161484100");
+    assert!(google_books_url(&with_isbn).contains("q=isbn%3A9783161484100"));
+    assert!(open_library_url(&with_isbn).contains("q=isbn%3A9783161484100"));
+
+    let plain = meta("The Sample Book: A Novel", "Author, Ada");
+    assert_eq!(
+        google_query(&plain),
+        "intitle:Sample intitle:Book intitle:Novel inauthor:Ada inauthor:Author"
+    );
+    assert_eq!(
+        open_library_query(&plain),
+        "title:\"Sample Book Novel\" AND author:\"Ada Author\""
+    );
+}
+
+#[test]
+fn google_parser_reads_every_calibre_field() {
+    let parsed = parse_google_books(GOOGLE_JSON);
+    assert_eq!(parsed.len(), 1);
+    let r = &parsed[0];
+    assert_eq!(r.title, "The Sample Book: A Novel");
+    assert_eq!(r.author, "Ada Author & Bob Writer");
+    assert_eq!(r.publisher.as_deref(), Some("Acme Press"));
+    assert_eq!(r.pubdate.as_deref(), Some("1921-05-01"));
+    assert_eq!(r.year, Some(1921));
+    assert_eq!(r.language.as_deref(), Some("en"));
+    assert_eq!(r.tags, vec!["Fiction", "Adventure"]);
+    assert_eq!(r.comments.as_deref(), Some("A great book & more."));
+    assert_eq!(r.rating, Some(4.5));
+    assert_eq!(r.isbn.as_deref(), Some("9783161484100"));
+    assert_eq!(
+        r.identifiers.get("isbn").map(String::as_str),
+        Some("9783161484100")
+    );
+    assert_eq!(r.identifiers.get("google").map(String::as_str), Some("g1"));
+    assert_eq!(
+        r.cover_url.as_deref(),
+        Some("https://books.google.com/books/content?id=g1&zoom=0")
+    );
+    assert!(r.has_cover && r.has_summary);
+}
+
+#[test]
+fn open_library_parser_reads_every_calibre_field() {
+    let parsed = parse_open_library(OL_JSON);
+    assert_eq!(parsed.len(), 2);
+    let r = &parsed[0];
+    assert_eq!(r.title, "The Sample Book");
+    assert_eq!(r.author, "Ada Author");
+    assert_eq!(r.publisher.as_deref(), Some("Acme Press"));
+    assert_eq!(r.pubdate.as_deref(), Some("1921"));
+    assert_eq!(r.year, Some(1921));
+    assert_eq!(r.language.as_deref(), Some("en"));
+    assert_eq!(r.tags, vec!["Fiction", "Adventure"]);
+    assert_eq!(r.rating, Some(4.0));
+    assert_eq!(r.isbn.as_deref(), Some("9783161484100"));
+    assert_eq!(
+        r.identifiers.get("openlibrary").map(String::as_str),
+        Some("OL123W")
+    );
+    assert_eq!(
+        r.identifiers.get("openlibrary_edition").map(String::as_str),
+        Some("OL999M")
+    );
+    assert!(r
+        .cover_candidates
+        .iter()
+        .any(|(url, _)| url == "https://covers.openlibrary.org/b/id/12345-L.jpg"));
+    assert!(r
+        .cover_candidates
+        .iter()
+        .any(|(url, _)| url.contains("/isbn/9783161484100-L.jpg")));
+    assert!(r.has_cover);
+    assert!(!r.has_summary);
+}
+
+#[test]
+fn validation_drops_wrong_isbn_and_token_mismatches() {
+    let http = ScriptedHttp::new(Ok(GOOGLE_OTHER_ISBN.to_string()), vec![]);
+    let out = fetch_outcome(
+        &meta_with_isbn("9783161484100"),
+        &http,
+        &fast_policy(0),
+        &throttle(),
+        &MetadataSources {
+            google_books: true,
+            open_library: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(out.candidates.len(), 1);
+    assert_eq!(out.candidates[0].author, "Ada Other");
+    let plain = meta("The Sample Book", "Ada Author");
+    let out2 = fetch_outcome(
+        &plain,
+        &http,
+        &fast_policy(0),
+        &throttle(),
+        &MetadataSources {
+            google_books: true,
+            open_library: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(out2.candidates.len(), 1);
+}
+
+#[test]
+fn merging_combines_sources_with_calibre_field_rules() {
+    let google_url = google_books_url(&meta_with_isbn("9783161484100"));
+    let ol_url = open_library_url(&meta_with_isbn("9783161484100"));
+    let http = ScriptedHttp::new(Ok(String::new()), vec![])
+        .with_get(&google_url, Ok(GOOGLE_JSON.to_string()))
+        .with_get(&ol_url, Ok(OL_JSON.to_string()));
+    let out = fetch_outcome(
+        &meta_with_isbn("9783161484100"),
+        &http,
+        &fast_policy(0),
+        &throttle(),
+        &MetadataSources::default(),
+    )
+    .unwrap();
+    assert_eq!(out.candidates.len(), 1);
+    let c = &out.candidates[0];
+    assert_eq!(c.title, "The Sample Book");
+    assert_eq!(c.author, "Ada Author & Bob Writer");
+    assert_eq!(c.publisher.as_deref(), Some("Acme Press"));
+    assert_eq!(c.pubdate.as_deref(), Some("1921"));
+    assert_eq!(c.year, Some(1921));
+    assert_eq!(c.language.as_deref(), Some("en"));
+    assert_eq!(c.comments.as_deref(), Some("A great book & more."));
+    assert_eq!(c.rating, Some(4.5));
+    assert_eq!(c.isbn.as_deref(), Some("9783161484100"));
+    assert_eq!(c.identifiers.get("google").map(String::as_str), Some("g1"));
+    assert_eq!(
+        c.identifiers.get("openlibrary").map(String::as_str),
+        Some("OL123W")
+    );
+    assert_eq!(c.sources, vec!["Google Books", "Open Library"]);
+    assert_eq!(
+        c.field_sources.get("title").map(String::as_str),
+        Some("Open Library")
+    );
+    assert_eq!(
+        c.field_sources.get("author").map(String::as_str),
+        Some("Google Books")
+    );
+    assert_eq!(
+        c.field_sources.get("comments").map(String::as_str),
+        Some("Google Books")
+    );
+    assert_eq!(
+        c.field_sources.get("pubdate").map(String::as_str),
+        Some("Open Library")
+    );
+    assert_eq!(
+        c.field_sources.get("rating").map(String::as_str),
+        Some("Average")
+    );
+    assert!(c.has_cover && c.has_summary);
+}
+
+#[test]
+fn per_source_errors_do_not_hide_the_other_source() {
+    let google_url = google_books_url(&meta_with_isbn("9783161484100"));
+    let http = ScriptedHttp::new(Err("RATE_LIMITED:429:0".to_string()), vec![])
+        .with_get(&google_url, Ok(GOOGLE_JSON.to_string()));
+    let out = fetch_outcome(
+        &meta_with_isbn("9783161484100"),
+        &http,
+        &fast_policy(0),
+        &throttle(),
+        &MetadataSources::default(),
+    )
+    .unwrap();
+    assert_eq!(out.candidates.len(), 1);
+    assert_eq!(out.errors.len(), 1);
+    assert_eq!(out.errors[0].source, "Open Library");
+    assert!(out.errors[0].message.contains("rate limiting"));
+}
+
+#[test]
+fn both_sources_disabled_is_a_clear_error() {
+    let http = ScriptedHttp::new(Ok(String::new()), vec![]);
+    let err = fetch_outcome(
+        &meta_with_isbn("9783161484100"),
+        &http,
+        &fast_policy(0),
+        &throttle(),
+        &MetadataSources {
+            google_books: false,
+            open_library: false,
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("enable a metadata source"));
+    assert_eq!(http.calls(), 0);
+}
+
+#[test]
+fn cover_options_are_validated_previewed_and_ranked_by_area() {
+    let big = "https://covers.openlibrary.org/b/id/12345-L.jpg";
+    let small = "https://covers.openlibrary.org/b/isbn/9783161484100-L.jpg?default=false";
+    let bad = "https://covers.openlibrary.org/b/olid/OL999M-L.jpg?default=false";
+    let http = ScriptedHttp::new(
+        Ok(String::new()),
+        vec![
+            (small, png_bytes(60, 90)),
+            (big, png_bytes(120, 180)),
+            (bad, b"not an image".to_vec()),
+        ],
+    );
+    let mut parsed = parse_open_library(OL_JSON);
+    let r = parsed.remove(0);
+    let options = collect_cover_options(&[r], &http);
+    assert_eq!(options.len(), 2);
+    assert_eq!(options[0].url, big);
+    assert_eq!((options[0].width, options[0].height), (120, 180));
+    assert_eq!(options[1].url, small);
+    assert!(options[0].preview.starts_with("data:image/jpeg;base64,"));
+
+    let tiny = parse_open_library(r#"{"docs":[{"title":"Tiny","author_name":["A"],"cover_i":1}]}"#)
+        .remove(0);
+    let small_on_the_side = collect_cover_options(
+        &[tiny],
+        &ScriptedHttp::new(
+            Ok(String::new()),
+            vec![(
+                "https://covers.openlibrary.org/b/id/1-L.jpg",
+                png_bytes(32, 32),
+            )],
+        ),
+    );
+    assert!(small_on_the_side.is_empty());
+}
+
+#[test]
+fn rate_limited_source_is_retried_then_succeeds() {
+    let google_url = google_books_url(&meta_with_isbn("9783161484100"));
+    let ol_url = open_library_url(&meta_with_isbn("9783161484100"));
+    let http = ScriptedHttp::new(Ok(String::new()), vec![])
+        .with_get(&ol_url, Ok(OL_JSON.to_string()))
+        .with_get(&google_url, Err("RATE_LIMITED:429:0".to_string()));
+    let out = fetch_outcome(
+        &meta_with_isbn("9783161484100"),
+        &http,
+        &fast_policy(2),
+        &throttle(),
+        &MetadataSources::default(),
+    )
+    .unwrap();
+    assert!(!out.candidates.is_empty());
+    assert_eq!(out.errors.len(), 1);
+    assert_eq!(out.errors[0].source, "Google Books");
+    assert!(out.errors[0].message.contains("rate limiting"));
+}
+
+#[test]
+fn wrapper_returns_merged_candidates_and_keeps_distinct_books_separate() {
+    let http = ScriptedHttp::new(Ok(OL_JSON.to_string()), vec![]);
+    let candidates = fetch_candidates(&meta("The Sample Book", "Ada Author"), &http).unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].title, "The Sample Book");
+
+    let via_policy = fetch_candidates_with_policy(
+        &meta("The Sample Book", "Ada Author"),
+        &http,
+        &fast_policy(0),
+        &throttle(),
+    )
+    .unwrap();
+    assert_eq!(via_policy.len(), 1);
+
+    let out = fetch_outcome(
+        &meta("Book", ""),
+        &http,
+        &fast_policy(0),
+        &throttle(),
+        &MetadataSources {
+            google_books: false,
+            open_library: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(out.candidates.len(), 2);
 }

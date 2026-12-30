@@ -228,6 +228,18 @@ pub fn clean_isbn(input: &str) -> Option<String> {
     runs.into_iter().find(|r| r.len() == 10)
 }
 
+/// ISBN-10 (with optional X) or ISBN-13 length check on an already-cleaned string.
+pub fn valid_isbn(value: &str) -> bool {
+    (value.len() == 13 && value.chars().all(|c| c.is_ascii_digit()))
+        || (value.len() == 10
+            && value[..9].chars().all(|c| c.is_ascii_digit())
+            && value
+                .chars()
+                .last()
+                .map(|c| c.is_ascii_digit() || c == 'X' || c == 'x')
+                .unwrap_or(false))
+}
+
 /// Trim tags, drop empties and case-insensitive duplicates while keeping order.
 pub fn clean_tags<I: IntoIterator<Item = String>>(items: I) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -271,6 +283,171 @@ pub fn file_stem(filename: &str) -> String {
     match filename.rsplit_once('.') {
         Some((stem, _)) if !stem.is_empty() => stem.to_string(),
         _ => filename.to_string(),
+    }
+}
+
+/// Strip HTML tags and decode the common entities descriptions come wrapped in.
+pub fn strip_html(input: &str) -> String {
+    let decoded = input
+        .replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&#8217;", "’")
+        .replace("&#8216;", "‘")
+        .replace("&#8220;", "“")
+        .replace("&#8221;", "”")
+        .replace("&amp;", "&");
+    let mut out = String::with_capacity(decoded.len());
+    let mut in_tag = false;
+    for ch in decoded.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    let mut cleaned = String::with_capacity(out.len());
+    let mut last_space = false;
+    for ch in out.chars() {
+        if ch.is_whitespace() {
+            if !last_space {
+                cleaned.push(' ');
+            }
+            last_space = true;
+        } else {
+            cleaned.push(ch);
+            last_space = false;
+        }
+    }
+    cleaned.trim().to_string()
+}
+
+/// Extract a normalised YYYY, YYYY-MM or YYYY-MM-DD date from free-form text.
+pub fn date_string(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i + 4 <= bytes.len() {
+        if bytes[i..i + 4].iter().all(|b| b.is_ascii_digit())
+            && (i == 0 || !bytes[i - 1].is_ascii_digit())
+            && (i + 4 == bytes.len() || !bytes[i + 4].is_ascii_digit())
+        {
+            let text = String::from_utf8_lossy(&bytes[i..]);
+            let mut take = String::new();
+            for (idx, ch) in text.chars().enumerate() {
+                if idx >= 10 {
+                    break;
+                }
+                if ch.is_ascii_digit() || (ch == '-' || ch == '/' || ch == '.') {
+                    take.push(if ch == '-' || ch == '/' || ch == '.' {
+                        '-'
+                    } else {
+                        ch
+                    });
+                } else {
+                    break;
+                }
+            }
+            let trimmed = take.trim_end_matches('-');
+            let normalized = match trimmed.len() {
+                4 | 7 | 10 => Some(trimmed.to_string()),
+                _ if trimmed.len() > 4 => Some(trimmed[..4].to_string()),
+                _ => None,
+            };
+            if let Some(value) = normalized {
+                if valid_pubdate(&value) {
+                    return Some(value);
+                }
+            }
+            i += 4;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+/// True when the string is a plausible YYYY, YYYY-MM or YYYY-MM-DD date.
+pub fn valid_pubdate(value: &str) -> bool {
+    let parts: Vec<&str> = value.split('-').collect();
+    let digits =
+        |part: &str, len: usize| part.len() == len && part.chars().all(|c| c.is_ascii_digit());
+    if parts.is_empty()
+        || !digits(parts[0], 4)
+        || !(1000..=2100).contains(&parts[0].parse::<i32>().unwrap_or(0))
+    {
+        return false;
+    }
+    match parts.len() {
+        1 => true,
+        2 => digits(parts[1], 2) && (1..=12).contains(&parts[1].parse::<u32>().unwrap_or(0)),
+        3 => {
+            digits(parts[1], 2)
+                && (1..=12).contains(&parts[1].parse::<u32>().unwrap_or(0))
+                && digits(parts[2], 2)
+                && (1..=31).contains(&parts[2].parse::<u32>().unwrap_or(0))
+        }
+        _ => false,
+    }
+}
+
+/// Year of a normalised pubdate (`YYYY...`).
+pub fn year_from_pubdate(value: &str) -> Option<i32> {
+    year_from_date(value)
+}
+
+/// Collect identifier strings (`urn:isbn:...`, `google:...`, `asin:...`) into a map.
+pub fn collect_identifiers(items: &[String]) -> std::collections::BTreeMap<String, String> {
+    let mut map = std::collections::BTreeMap::new();
+    for raw in items {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(isbn) = clean_isbn(trimmed) {
+            map.entry("isbn".to_string()).or_insert(isbn);
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let cleaned = lower
+            .strip_prefix("urn:")
+            .or_else(|| lower.strip_prefix("info:"))
+            .unwrap_or(&lower);
+        if let Some((key, value)) = cleaned.split_once(':') {
+            let key = match key.trim() {
+                "asin" => "amazon",
+                "olid" => "openlibrary",
+                "googlebooks" => "google",
+                other => other,
+            };
+            let value = value.trim();
+            if !value.is_empty()
+                && key
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            {
+                map.entry(key.to_string()).or_insert(value.to_string());
+            }
+        }
+    }
+    map
+}
+
+/// Resolve a predefined XML entity name (or keep an unknown one literal).
+pub fn xml_entity(name: &str) -> String {
+    match name {
+        "lt" => "<".to_string(),
+        "gt" => ">".to_string(),
+        "amp" => "&".to_string(),
+        "quot" => "\"".to_string(),
+        "apos" => "'".to_string(),
+        other => format!("&{other};"),
     }
 }
 

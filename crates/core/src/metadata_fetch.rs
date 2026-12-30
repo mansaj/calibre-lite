@@ -1,17 +1,19 @@
-//! Candidate metadata from Open Library with a Google Books fallback.
+//! Calibre-style metadata download: Google Books + Open Library search, with
+//! calibre token queries, result validation/ranking, cross-source merging,
+//! cover candidate previews and per-source error reporting.
 
 use crate::error::{CoreError, Result};
-use crate::types::{BookMeta, Candidate};
-use crate::util::{self, percent_encode};
+use crate::types::{
+    BookMeta, Candidate, CoverOption, FetchOutcome, MetadataSources, SourceFailure,
+};
+use crate::util;
 use base64::Engine;
+use md5::{Digest, Md5};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-
-/// Small preview images are capped at this size to keep the dialog light.
-const MAX_PREVIEW_BYTES: usize = 200 * 1024;
 
 /// Small HTTP abstraction so tests inject recorded responses.
 pub trait HttpClient: Sync {
@@ -23,7 +25,13 @@ pub trait HttpClient: Sync {
 const MAX_COVER_BYTES: u64 = 20 * 1024 * 1024;
 
 /// Per-request timeout so a stalled bibliographic server cannot hang the UI.
-const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Google Books sometimes serves placeholder images with these MD5 hashes.
+const GOOGLE_DUMMY_MD5: [&str; 2] = [
+    "0de4383ebad0adad5eeb8975cd796657",
+    "a64fa89d7ebc97075c1d363fc5fea71f",
+];
 
 /// Real HTTP client backed by `ureq`.
 pub struct UreqClient;
@@ -44,7 +52,7 @@ impl HttpClient for UreqClient {
             .new_agent();
         let mut response = agent
             .get(url)
-            .header("User-Agent", "calibre-lite/0.5")
+            .header("User-Agent", "calibre-lite/0.6")
             .call()
             .map_err(|e| e.to_string())?;
         let status = response.status().as_u16();
@@ -69,7 +77,7 @@ impl HttpClient for UreqClient {
     fn get_bytes(&self, url: &str) -> std::result::Result<Vec<u8>, String> {
         let mut response = agent()
             .get(url)
-            .header("User-Agent", "calibre-lite/0.1")
+            .header("User-Agent", "calibre-lite/0.6")
             .call()
             .map_err(|e| e.to_string())?;
         let mut buf = Vec::new();
@@ -86,31 +94,16 @@ impl HttpClient for UreqClient {
     }
 }
 
-/// Build the Open Library search URL for a book.
-pub fn open_library_url(meta: &BookMeta) -> String {
-    let q = percent_encode(format!("{} {}", meta.title, meta.author).trim());
-    format!("https://openlibrary.org/search.json?q={q}&limit=3")
-}
-
-/// Build the Google Books search URL for a book.
-pub fn google_books_url(meta: &BookMeta) -> String {
-    let q = percent_encode(format!("{} {}", meta.title, meta.author).trim());
-    format!("https://www.googleapis.com/books/v1/volumes?q={q}&maxResults=3")
-}
-
 /// Pacing and retry rules for bibliographic lookups.
 #[derive(Debug, Clone, Copy)]
 pub struct FetchPolicy {
-    /// Minimum gap between search requests to the same host.
     pub min_interval: Duration,
-    /// Extra attempts after a rate-limit or transient failure.
     pub max_retries: u32,
     pub base_backoff: Duration,
     pub max_backoff: Duration,
 }
 
 impl FetchPolicy {
-    /// No waits, no retries: keeps unit tests fast.
     pub fn instant() -> Self {
         Self {
             min_interval: Duration::ZERO,
@@ -120,8 +113,6 @@ impl FetchPolicy {
         }
     }
 
-    /// Real-world policy: about one search per second per host, retry 429/503
-    /// with exponential backoff (or the server's Retry-After when given).
     pub fn real() -> Self {
         Self {
             min_interval: Duration::from_millis(1100),
@@ -181,7 +172,6 @@ fn retry_delay(error: &str, policy: &FetchPolicy, attempt: u32) -> Duration {
         .unwrap_or(backoff)
 }
 
-/// GET a JSON search URL with per-host pacing and retries on rate-limit responses.
 fn get_with_retry(
     client: &dyn HttpClient,
     url: &str,
@@ -213,117 +203,453 @@ fn get_with_retry(
     }
 }
 
-/// Return up to three candidates: Open Library first, Google Books when it fails or is empty.
-pub fn fetch_candidates(meta: &BookMeta, client: &dyn HttpClient) -> Result<Vec<Candidate>> {
-    let throttle = Mutex::new(HashMap::new());
-    fetch_candidates_with_policy(meta, client, &FetchPolicy::instant(), &throttle)
-}
+// ---------------------------------------------------------------------------
+// Calibre-style token helpers and query builders
+// ---------------------------------------------------------------------------
 
-/// Same fetch with an explicit pacing/retry policy and shared per-host throttle state.
-pub fn fetch_candidates_with_policy(
-    meta: &BookMeta,
-    client: &dyn HttpClient,
-    policy: &FetchPolicy,
-    throttle: &Mutex<HashMap<String, Instant>>,
-) -> Result<Vec<Candidate>> {
-    let mut ol_error: Option<String> = None;
-    match get_with_retry(client, &open_library_url(meta), policy, throttle) {
-        Ok(body) => {
-            let found = parse_open_library(&body);
-            if !found.is_empty() {
-                return Ok(attach_previews(found, client));
-            }
-        }
-        Err(e) => ol_error = Some(e),
-    }
+const JOINERS: [&str; 4] = ["a", "and", "the", "&"];
+const BRACKET_JUNK: [&str; 10] = [
+    "omnibus",
+    "anthology",
+    "hardcover",
+    "audiobook",
+    "paperback",
+    "turtleback",
+    "edition",
+    "ed.",
+    "mass market",
+    "textbook",
+];
 
-    match get_with_retry(client, &google_books_url(meta), policy, throttle) {
-        Ok(body) => {
-            let found = parse_google_books(&body);
-            if !found.is_empty() {
-                return Ok(attach_previews(found, client));
-            }
-            let ol_detail = match ol_error {
-                Some(e) => format!("Open Library failed ({e})"),
-                None => "Open Library returned no results".to_string(),
+fn strip_edition_brackets(title: &str) -> String {
+    let mut out = String::new();
+    let chars: Vec<char> = title.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '(' || ch == '[' || ch == '{' {
+            let close = match ch {
+                '(' => ')',
+                '[' => ']',
+                _ => '}',
             };
-            Err(CoreError::Metadata(format!(
-                "no metadata candidates found: {ol_detail}; Google Books returned no results"
-            )))
+            if let Some(rel) = chars[i + 1..].iter().position(|c| *c == close) {
+                let inner: String = chars[i + 1..i + 1 + rel].iter().collect();
+                let lower = inner.to_lowercase();
+                let has_year = lower.split(|c: char| !c.is_ascii_digit()).any(|part| {
+                    part.len() == 4 && (1000..=2100).contains(&part.parse::<i32>().unwrap_or(0))
+                });
+                let has_junk = BRACKET_JUNK.iter().any(|j| lower.contains(j));
+                if has_year || has_junk {
+                    i = i + rel + 2;
+                    continue;
+                }
+                out.push(ch);
+                out.extend(chars[i + 1..i + 1 + rel].iter());
+                out.push(close);
+                i = i + rel + 2;
+                continue;
+            }
         }
-        Err(gb_error) => Err(CoreError::Metadata(format!(
-            "metadata fetch failed: Open Library: {}; Google Books: {gb_error}",
-            ol_error.unwrap_or_else(|| "no results".to_string())
-        ))),
+        out.push(ch);
+        i += 1;
     }
+    out
 }
 
-/// The small preview URL for a candidate's cover.
-pub fn preview_url(candidate: &Candidate) -> Option<String> {
-    let cover = candidate.cover_url.as_deref()?;
-    if candidate.source == "openlibrary" && cover.ends_with("-L.jpg") {
-        Some(format!("{}-M.jpg", cover.trim_end_matches("-L.jpg")))
-    } else {
-        Some(cover.to_string())
+/// Calibre-style title tokens for AND search queries and match checking.
+pub fn title_tokens(title: &str) -> Vec<String> {
+    let stripped = strip_edition_brackets(title);
+    let mut cleaned = String::with_capacity(stripped.len());
+    for ch in stripped.chars() {
+        if ",:;!@$%^&*(){}.`~\"[]/《》「」“”".contains(ch) {
+            cleaned.push(' ');
+        } else if ch == '-' {
+            // Keep hyphens inside words; a leading whitespace-hyphen is punctuation.
+            cleaned.push(' ');
+        } else {
+            cleaned.push(ch);
+        }
     }
+    cleaned
+        .split_whitespace()
+        .map(|tok| tok.trim_matches(|c| c == '"' || c == '\'').to_string())
+        .filter(|tok| !tok.is_empty() && !JOINERS.contains(&tok.to_lowercase().as_str()))
+        .collect()
 }
 
-fn preview_data_url(bytes: &[u8]) -> Option<String> {
-    if bytes.is_empty() || bytes.len() > MAX_PREVIEW_BYTES {
+/// Calibre-style first-author query tokens.
+pub fn author_tokens(author: &str) -> Vec<String> {
+    let first = author.split('&').next().unwrap_or(author).trim();
+    if first.is_empty() {
+        return Vec::new();
+    }
+    let reordered = match first.split_once(',') {
+        Some((last, rest)) => format!("{} {}", rest.trim(), last.trim()),
+        None => first.to_string(),
+    };
+    let mut cleaned = String::with_capacity(reordered.len());
+    for ch in reordered.chars() {
+        if "!@#$%^&*()（）「」{}`~\"\\[]/-+.:;,".contains(ch) {
+            cleaned.push(' ');
+        } else {
+            cleaned.push(ch);
+        }
+    }
+    cleaned
+        .split_whitespace()
+        .filter(|tok| {
+            tok.len() > 2 && !matches!(tok.to_lowercase().as_str(), "von" | "van" | "unknown")
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+/// Normalise a title for exact-match ranking (drop article, trailing parens, punctuation).
+pub fn cleanup_title(title: &str) -> String {
+    let mut text = title.trim().to_lowercase();
+    if let Some(idx) = text.rfind('(') {
+        if text.ends_with(')') {
+            text.truncate(idx);
+        }
+    }
+    for article in ["the ", "a ", "an ", "of ", "and "] {
+        if let Some(rest) = text.strip_prefix(article) {
+            text = rest.to_string();
+            break;
+        }
+    }
+    let mut cleaned = String::new();
+    let mut last_space = false;
+    for ch in text.chars() {
+        if ch.is_alphanumeric() {
+            cleaned.push(ch);
+            last_space = false;
+        } else if !last_space {
+            cleaned.push(' ');
+            last_space = true;
+        }
+    }
+    cleaned.trim().to_string()
+}
+
+/// Map 3-letter/library language codes to simple ISO codes.
+pub fn canonical_lang(raw: &str) -> Option<String> {
+    let code = raw.trim().to_ascii_lowercase();
+    if code.is_empty() {
         return None;
     }
-    let ext = util::image_ext(bytes)?;
-    let mime = match ext {
-        "png" => "image/png",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        _ => "image/jpeg",
+    let base = code.split(['-', '_']).next().unwrap_or(&code);
+    let mapped = match base {
+        "eng" | "en" => "en",
+        "fre" | "fra" | "fr" => "fr",
+        "ger" | "deu" | "de" => "de",
+        "spa" | "es" => "es",
+        "ita" | "it" => "it",
+        "por" | "pt" => "pt",
+        "rus" | "ru" => "ru",
+        "jpn" | "ja" => "ja",
+        "chi" | "zho" | "zh" => "zh",
+        "dut" | "nld" | "nl" => "nl",
+        "swe" | "sv" => "sv",
+        "pol" | "pl" => "pl",
+        "lat" | "la" => "la",
+        "und" => return None,
+        other => return Some(other.to_string()),
     };
-    Some(format!(
-        "data:{mime};base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(bytes)
-    ))
+    Some(mapped.to_string())
 }
 
-/// Download each candidate's small cover and inline it as a `data:` URL.
-fn attach_previews(mut candidates: Vec<Candidate>, client: &dyn HttpClient) -> Vec<Candidate> {
-    let jobs: Vec<(usize, String)> = candidates
-        .iter()
-        .enumerate()
-        .filter_map(|(i, c)| preview_url(c).map(|url| (i, url)))
-        .collect();
-    let results: Vec<(usize, Option<String>)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = jobs
-            .into_iter()
-            .map(|(i, url)| {
-                scope.spawn(move || {
-                    let preview = client
-                        .get_bytes(&url)
-                        .ok()
-                        .and_then(|b| preview_data_url(&b));
-                    (i, preview)
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| h.join().expect("preview download thread"))
-            .collect()
-    });
-    for (i, preview) in results {
-        if preview.is_some() {
-            candidates[i].cover_preview = preview;
-        }
+fn query_isbn(meta: &BookMeta) -> Option<String> {
+    let clean = |raw: &str| {
+        let compact: String = raw.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        util::clean_isbn(&compact)
+    };
+    meta.isbn
+        .as_deref()
+        .and_then(clean)
+        .or_else(|| meta.identifiers.get("isbn").and_then(|value| clean(value)))
+}
+
+/// Query string sent to Google Books.
+pub fn google_query(meta: &BookMeta) -> String {
+    if let Some(isbn) = query_isbn(meta) {
+        return format!("isbn:{isbn}");
     }
-    candidates
+    let mut parts: Vec<String> = Vec::new();
+    for token in title_tokens(&meta.title) {
+        parts.push(format!("intitle:{token}"));
+    }
+    for token in author_tokens(&meta.author) {
+        parts.push(format!("inauthor:{token}"));
+    }
+    parts.join(" ")
+}
+
+/// Full Google Books API URL for a book.
+pub fn google_books_url(meta: &BookMeta) -> String {
+    format!(
+        "https://www.googleapis.com/books/v1/volumes?q={}&maxResults=20&printType=books",
+        util::percent_encode(&google_query(meta))
+    )
+}
+
+/// Query string sent to Open Library search (lucene syntax).
+pub fn open_library_query(meta: &BookMeta) -> String {
+    if let Some(isbn) = query_isbn(meta) {
+        return format!("isbn:{isbn}");
+    }
+    let tokens = title_tokens(&meta.title);
+    let authors = author_tokens(&meta.author);
+    let mut parts: Vec<String> = Vec::new();
+    if !tokens.is_empty() {
+        parts.push(format!("title:\"{}\"", tokens.join(" ")));
+    }
+    if !authors.is_empty() {
+        parts.push(format!("author:\"{}\"", authors.join(" ")));
+    }
+    parts.join(" AND ")
+}
+
+/// Full Open Library search URL for a book.
+pub fn open_library_url(meta: &BookMeta) -> String {
+    format!(
+        "https://openlibrary.org/search.json?q={}&limit=20&fields=key,title,subtitle,author_name,publisher,publish_date,first_publish_year,language,subject,isbn,cover_i,cover_edition_key,ratings_average,ratings_count",
+        util::percent_encode(&open_library_query(meta))
+    )
+}
+
+fn check_tokens(tokens: &[String]) -> HashSet<String> {
+    tokens
+        .iter()
+        .filter_map(|tok| {
+            let lower = tok.to_lowercase();
+            if lower.len() < 3 || matches!(lower.as_str(), "and" | "not" | "the") {
+                return None;
+            }
+            let cleaned: String = lower.chars().filter(|c| c.is_alphanumeric()).collect();
+            if cleaned.is_empty() {
+                None
+            } else {
+                Some(cleaned)
+            }
+        })
+        .collect()
+}
+
+fn result_check_tokens(result: &SourceResult) -> HashSet<String> {
+    let mut tokens = title_tokens(&result.title);
+    tokens.extend(author_tokens(&result.author));
+    check_tokens(&tokens)
+}
+
+// ---------------------------------------------------------------------------
+// Source results and parsers
+// ---------------------------------------------------------------------------
+
+/// One result as returned by a single source before ranking/merging.
+#[derive(Debug, Clone)]
+pub struct SourceResult {
+    pub source: &'static str,
+    pub source_label: &'static str,
+    pub title: String,
+    pub author: String,
+    pub series: Option<String>,
+    pub series_index: Option<f32>,
+    pub tags: Vec<String>,
+    pub rating: Option<f32>,
+    pub publisher: Option<String>,
+    pub pubdate: Option<String>,
+    pub year: Option<i32>,
+    pub language: Option<String>,
+    pub isbn: Option<String>,
+    pub all_isbns: Vec<String>,
+    pub identifiers: BTreeMap<String, String>,
+    pub comments: Option<String>,
+    pub cover_url: Option<String>,
+    /// (url, label) cover candidates for this result.
+    pub cover_candidates: Vec<(String, String)>,
+    pub source_rank: usize,
+    pub has_cover: bool,
+    pub has_summary: bool,
+}
+
+impl SourceResult {
+    fn cover_for(&self, url: String, label: &str) -> (String, String) {
+        (url, label.to_string())
+    }
+    #[allow(dead_code)]
+    fn touch(&self) -> (String, String) {
+        self.cover_for(String::new(), "")
+    }
 }
 
 fn https_ify(url: &str) -> String {
     if let Some(rest) = url.strip_prefix("http://") {
         format!("https://{rest}")
+    } else if let Some(rest) = url.strip_prefix("//") {
+        format!("https://{rest}")
     } else {
         url.to_string()
     }
+}
+
+fn google_zoom0(url: &str) -> String {
+    if url.contains("zoom=1") {
+        url.replace("zoom=1", "zoom=0")
+    } else if url.contains("zoom=0") {
+        url.to_string()
+    } else if url.contains('?') {
+        format!("{url}&zoom=0")
+    } else {
+        format!("{url}?zoom=0")
+    }
+}
+
+fn string_field(value: &Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Parse a Google Books API v1 response into raw source results.
+pub fn parse_google_books(body: &str) -> Vec<SourceResult> {
+    let Ok(json) = serde_json::from_str::<Value>(body) else {
+        return Vec::new();
+    };
+    let items = json
+        .get("items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for (rank, item) in items.iter().enumerate() {
+        let Some(info) = item.get("volumeInfo") else {
+            continue;
+        };
+        let title = string_field(info, "title").unwrap_or_default();
+        if title.is_empty() {
+            continue;
+        }
+        let title = match string_field(info, "subtitle") {
+            Some(sub) => format!("{title}: {sub}"),
+            None => title,
+        };
+        let authors: Vec<String> = info
+            .get("authors")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let author = if authors.is_empty() {
+            "Unknown author".to_string()
+        } else {
+            authors.join(" & ")
+        };
+        let raw_date = string_field(info, "publishedDate");
+        let pubdate = raw_date.as_deref().and_then(util::date_string);
+        let year = pubdate
+            .as_deref()
+            .and_then(util::year_from_pubdate)
+            .or_else(|| raw_date.as_deref().and_then(util::year_from_date));
+        let language = string_field(info, "language").and_then(|l| canonical_lang(&l));
+        let description = string_field(info, "description").map(|d| util::strip_html(&d));
+        let comments = description.filter(|c| !c.is_empty());
+        let mut tag_raw: Vec<String> = Vec::new();
+        if let Some(categories) = info.get("categories").and_then(Value::as_array) {
+            for category in categories.iter().filter_map(Value::as_str) {
+                for part in category.split('/') {
+                    tag_raw.push(part.to_string());
+                }
+            }
+        }
+        let tags = util::clean_tags(tag_raw).into_iter().take(20).collect();
+        let rating = info
+            .get("averageRating")
+            .and_then(Value::as_f64)
+            .filter(|r| *r > 0.0 && *r <= 5.0)
+            .map(|r| r as f32);
+        let mut identifiers = BTreeMap::new();
+        if let Some(id) = string_field(item, "id") {
+            identifiers.insert("google".to_string(), id);
+        }
+        let mut all_isbns: Vec<String> = Vec::new();
+        let mut isbn13: Option<String> = None;
+        let mut isbn10: Option<String> = None;
+        if let Some(list) = info.get("industryIdentifiers").and_then(Value::as_array) {
+            for entry in list {
+                let kind = string_field(entry, "type").unwrap_or_default();
+                if let Some(value) = string_field(entry, "identifier") {
+                    if let Some(clean) = util::clean_isbn(&value) {
+                        if !all_isbns.contains(&clean) {
+                            all_isbns.push(clean.clone());
+                        }
+                        if kind == "ISBN_13" && clean.len() == 13 {
+                            isbn13 = Some(clean);
+                        } else if kind == "ISBN_10" && clean.len() == 10 && isbn10.is_none() {
+                            isbn10 = Some(clean);
+                        }
+                    }
+                }
+            }
+        }
+        let isbn = isbn13.or(isbn10).or_else(|| all_isbns.first().cloned());
+        if let Some(value) = &isbn {
+            identifiers.insert("isbn".to_string(), value.clone());
+        }
+        let mut cover_candidates: Vec<(String, String)> = Vec::new();
+        let mut cover_url: Option<String> = None;
+        if let Some(links) = info.get("imageLinks") {
+            let best = ["large", "medium", "thumbnail", "smallThumbnail"]
+                .iter()
+                .find_map(|key| string_field(links, key));
+            if let Some(url) = best {
+                let url = https_ify(&url);
+                let zoom0 = google_zoom0(&url);
+                cover_url = Some(zoom0.clone());
+                for candidate in [zoom0, url] {
+                    if !cover_candidates.iter().any(|(u, _)| *u == candidate) {
+                        cover_candidates.push((candidate, "Google Books".to_string()));
+                    }
+                }
+            }
+        }
+        let has_cover = cover_url.is_some();
+        let has_summary = comments.is_some();
+        out.push(SourceResult {
+            source: "googlebooks",
+            source_label: "Google Books",
+            title,
+            author,
+            series: None,
+            series_index: None,
+            tags,
+            rating,
+            publisher: string_field(info, "publisher"),
+            pubdate,
+            year,
+            language,
+            isbn,
+            all_isbns,
+            identifiers,
+            comments,
+            cover_url,
+            cover_candidates,
+            source_rank: rank,
+            has_cover,
+            has_summary,
+        });
+    }
+    out
 }
 
 fn first_string(value: &Value, key: &str) -> Option<String> {
@@ -332,8 +658,7 @@ fn first_string(value: &Value, key: &str) -> Option<String> {
         .and_then(|v| {
             v.as_str().map(str::to_string).or_else(|| {
                 v.as_array()
-                    .and_then(|a| a.first())
-                    .and_then(Value::as_str)
+                    .and_then(|a| a.iter().find_map(Value::as_str))
                     .map(str::to_string)
             })
         })
@@ -341,164 +666,731 @@ fn first_string(value: &Value, key: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn string_list(value: &Value, key: &str, cap: usize) -> Vec<String> {
-    let Some(list) = value.get(key).and_then(Value::as_array) else {
+fn string_list(value: &Value, key: &str) -> Vec<String> {
+    value
+        .get(key)
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Parse an Open Library `/search.json` response into raw source results.
+pub fn parse_open_library(body: &str) -> Vec<SourceResult> {
+    let Ok(json) = serde_json::from_str::<Value>(body) else {
         return Vec::new();
     };
-    util::clean_tags(list.iter().filter_map(Value::as_str).map(str::to_string))
+    let docs = json
+        .get("docs")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for (rank, doc) in docs.iter().enumerate() {
+        let title = string_field(doc, "title").unwrap_or_default();
+        if title.is_empty() {
+            continue;
+        }
+        let title = match string_field(doc, "subtitle") {
+            Some(sub) => format!("{title}: {sub}"),
+            None => title,
+        };
+        let authors = string_list(doc, "author_name");
+        let author = if authors.is_empty() {
+            "Unknown author".to_string()
+        } else {
+            authors.join(" & ")
+        };
+        let publisher = first_string(doc, "publisher");
+        let dates: Vec<String> = string_list(doc, "publish_date")
+            .iter()
+            .filter_map(|d| util::date_string(d))
+            .collect();
+        let earliest = dates.into_iter().min();
+        let first_year = doc
+            .get("first_publish_year")
+            .and_then(Value::as_i64)
+            .map(|y| y as i32);
+        let pubdate = earliest.or_else(|| first_year.map(|y| y.to_string()));
+        let year = first_year.or_else(|| pubdate.as_deref().and_then(util::year_from_pubdate));
+        let language = string_list(doc, "language")
+            .into_iter()
+            .find_map(|l| canonical_lang(&l));
+        let tags: Vec<String> = util::clean_tags(string_list(doc, "subject"))
+            .into_iter()
+            .take(20)
+            .collect();
+        let mut all_isbns: Vec<String> = Vec::new();
+        for raw in string_list(doc, "isbn") {
+            if let Some(clean) = util::clean_isbn(&raw) {
+                if !all_isbns.contains(&clean) {
+                    all_isbns.push(clean);
+                }
+            }
+        }
+        let isbn = all_isbns
+            .iter()
+            .find(|i| i.len() == 13)
+            .or_else(|| all_isbns.first())
+            .cloned();
+        let mut identifiers = BTreeMap::new();
+        if let Some(key) = string_field(doc, "key") {
+            if let Some(id) = key.strip_prefix("/works/") {
+                identifiers.insert("openlibrary".to_string(), id.to_string());
+            }
+        }
+        let edition_key = string_field(doc, "cover_edition_key");
+        if let Some(key) = &edition_key {
+            identifiers.insert("openlibrary_edition".to_string(), key.clone());
+        }
+        if let Some(value) = &isbn {
+            identifiers.insert("isbn".to_string(), value.clone());
+        }
+        let rating = doc
+            .get("ratings_average")
+            .and_then(Value::as_f64)
+            .filter(|r| *r > 0.0 && *r <= 5.0)
+            .map(|r| r as f32);
+        let mut cover_candidates: Vec<(String, String)> = Vec::new();
+        if let Some(cover_id) = doc.get("cover_i").and_then(Value::as_i64) {
+            cover_candidates.push((
+                format!("https://covers.openlibrary.org/b/id/{cover_id}-L.jpg"),
+                "Open Library".to_string(),
+            ));
+        }
+        if let Some(key) = &edition_key {
+            cover_candidates.push((
+                format!("https://covers.openlibrary.org/b/olid/{key}-L.jpg?default=false"),
+                "Open Library (Edition)".to_string(),
+            ));
+        }
+        if let Some(value) = &isbn {
+            cover_candidates.push((
+                format!("https://covers.openlibrary.org/b/isbn/{value}-L.jpg?default=false"),
+                "Open Library (ISBN)".to_string(),
+            ));
+        }
+        let cover_url = cover_candidates.first().map(|(url, _)| url.clone());
+        let has_cover = cover_url.is_some();
+        out.push(SourceResult {
+            source: "openlibrary",
+            source_label: "Open Library",
+            title,
+            author,
+            series: None,
+            series_index: None,
+            tags,
+            rating,
+            publisher,
+            pubdate,
+            year,
+            language,
+            isbn,
+            all_isbns,
+            identifiers,
+            comments: None,
+            cover_url,
+            cover_candidates,
+            source_rank: rank,
+            has_cover,
+            has_summary: false,
+        });
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Validation, ranking and merging
+// ---------------------------------------------------------------------------
+
+pub struct QueryCtx {
+    isbn: Option<String>,
+    title: String,
+    tokens: HashSet<String>,
+}
+
+impl QueryCtx {
+    fn from_meta(meta: &BookMeta) -> Self {
+        let mut tokens = check_tokens(&title_tokens(&meta.title));
+        tokens.extend(check_tokens(&author_tokens(&meta.author)));
+        Self {
+            isbn: query_isbn(meta),
+            title: meta.title.clone(),
+            tokens,
+        }
+    }
+}
+
+fn validate_results(results: Vec<SourceResult>, query: &QueryCtx) -> Vec<SourceResult> {
+    results
         .into_iter()
-        .take(cap)
+        .filter(|result| {
+            if let Some(isbn) = query.isbn.as_deref() {
+                result.all_isbns.iter().any(|i| i == isbn)
+                    || result.isbn.as_deref() == Some(isbn)
+                    || result.identifiers.get("isbn").map(String::as_str) == Some(isbn)
+            } else if !query.tokens.is_empty() {
+                let candidate = result_check_tokens(result);
+                query.tokens.iter().all(|tok| candidate.contains(tok))
+            } else {
+                true
+            }
+        })
         .collect()
 }
 
-/// Parse Open Library `/search.json` into candidates.
-pub fn parse_open_library(body: &str) -> Vec<Candidate> {
-    let Ok(json) = serde_json::from_str::<Value>(body) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    if let Some(docs) = json.get("docs").and_then(Value::as_array) {
-        for doc in docs.iter().take(3) {
-            let title = doc
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            if title.is_empty() {
-                continue;
-            }
-            let author = doc
-                .get("author_name")
-                .and_then(Value::as_array)
-                .and_then(|a| a.first())
-                .and_then(Value::as_str)
-                .unwrap_or("Unknown author");
-            let year = doc
-                .get("first_publish_year")
-                .and_then(Value::as_i64)
-                .map(|y| y as i32);
-            let cover_url = doc
-                .get("cover_i")
-                .and_then(Value::as_i64)
-                .map(|id| format!("https://covers.openlibrary.org/b/id/{id}-L.jpg"));
-            let tags = string_list(doc, "subject", 5);
-            let publisher = first_string(doc, "publisher");
-            let language = first_string(doc, "language");
-            let isbn = doc.get("isbn").and_then(Value::as_array).and_then(|list| {
-                let cleaned: Vec<String> = list
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .filter_map(util::clean_isbn)
-                    .collect();
-                cleaned
-                    .iter()
-                    .find(|i| i.len() == 13)
-                    .or_else(|| cleaned.first())
-                    .cloned()
-            });
-            out.push(Candidate {
-                title: title.to_string(),
-                author: author.to_string(),
-                year,
-                source: "openlibrary".to_string(),
-                tags,
-                publisher,
-                language,
-                isbn,
-                cover_url,
-                cover_preview: None,
-            });
-        }
+fn all_fields_filled(result: &SourceResult) -> bool {
+    let base = !result.title.trim().is_empty()
+        && !result.author.trim().is_empty()
+        && result.publisher.is_some()
+        && result.pubdate.is_some()
+        && result.language.is_some()
+        && result.isbn.is_some()
+        && !result.tags.is_empty();
+    if result.source == "googlebooks" {
+        base && result.comments.is_some()
+    } else {
+        base
     }
-    out
 }
 
-/// Parse Google Books `/volumes` JSON into candidates.
-pub fn parse_google_books(body: &str) -> Vec<Candidate> {
-    let Ok(json) = serde_json::from_str::<Value>(body) else {
-        return Vec::new();
+fn comments_band(comments: &Option<String>) -> i32 {
+    let len = comments.as_deref().unwrap_or("").trim().chars().count();
+    if len == 0 {
+        -1
+    } else {
+        (len as f32).log(1.1).floor() as i32
+    }
+}
+
+fn rank_score(result: &SourceResult, query: &QueryCtx) -> (u8, u8, u8, u8, u8, i32, usize) {
+    let same_identifier = if let Some(isbn) = query.isbn.as_deref() {
+        if result.all_isbns.iter().any(|i| i == isbn) || result.isbn.as_deref() == Some(isbn) {
+            1
+        } else {
+            2
+        }
+    } else {
+        2
     };
-    let mut out = Vec::new();
-    if let Some(items) = json.get("items").and_then(Value::as_array) {
-        for item in items.iter().take(3) {
-            let Some(info) = item.get("volumeInfo") else {
-                continue;
-            };
-            let title = info
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            if title.is_empty() {
-                continue;
-            }
-            let author = info
-                .get("authors")
-                .and_then(Value::as_array)
-                .and_then(|a| a.first())
-                .and_then(Value::as_str)
-                .unwrap_or("Unknown author");
-            let year = info
-                .get("publishedDate")
-                .and_then(Value::as_str)
-                .and_then(|d| d.get(0..4))
-                .and_then(|y| y.parse::<i32>().ok());
-            let cover_url = info
-                .get("imageLinks")
-                .and_then(|links| {
-                    links
-                        .get("thumbnail")
-                        .and_then(Value::as_str)
-                        .or_else(|| links.get("smallThumbnail").and_then(Value::as_str))
-                })
-                .map(https_ify);
-            let tags = string_list(info, "categories", 5);
-            let publisher = info
-                .get("publisher")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            let language = info
-                .get("language")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            let isbn = info
-                .get("industryIdentifiers")
-                .and_then(Value::as_array)
-                .and_then(|list| {
-                    let mut isbn13: Option<String> = None;
-                    let mut other: Option<String> = None;
-                    for id in list {
-                        let kind = id.get("type").and_then(Value::as_str).unwrap_or("");
-                        let value = id.get("identifier").and_then(Value::as_str).unwrap_or("");
-                        if let Some(clean) = util::clean_isbn(value) {
-                            if kind == "ISBN_13" && clean.len() == 13 {
-                                isbn13 = Some(clean);
-                                break;
-                            }
-                            if other.is_none() {
-                                other = Some(clean);
-                            }
-                        }
-                    }
-                    isbn13.or(other)
-                });
-            out.push(Candidate {
-                title: title.to_string(),
-                author: author.to_string(),
-                year,
-                source: "googlebooks".to_string(),
-                tags,
-                publisher,
-                language,
-                isbn,
-                cover_url,
-                cover_preview: None,
-            });
+    // Google's cached cover URL is unreliable in calibre's ranking (neutral).
+    let cover_score = if result.source == "openlibrary" {
+        if result.has_cover {
+            1
+        } else {
+            2
+        }
+    } else {
+        2
+    };
+    let all_fields = if all_fields_filled(result) { 1 } else { 2 };
+    let language_mismatch = match result.language.as_deref() {
+        Some(lang) if lang != "en" => 2,
+        _ => 1,
+    };
+    let title_mismatch = if cleanup_title(&query.title) == cleanup_title(&result.title) {
+        1
+    } else {
+        2
+    };
+    let comments_score = -comments_band(&result.comments);
+    (
+        same_identifier,
+        cover_score,
+        all_fields,
+        language_mismatch,
+        title_mismatch,
+        comments_score,
+        result.source_rank,
+    )
+}
+
+fn rank_results(results: Vec<SourceResult>, query: &QueryCtx) -> Vec<SourceResult> {
+    let mut results = results;
+    results.sort_by_key(|result| rank_score(result, query));
+    results
+}
+
+fn group_key(result: &SourceResult) -> String {
+    if let Some(isbn) = result
+        .isbn
+        .as_deref()
+        .or_else(|| result.identifiers.get("isbn").map(String::as_str))
+    {
+        return format!("isbn:{isbn}");
+    }
+    let first_author = author_tokens(&result.author)
+        .into_iter()
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    format!("ta:{}|{}", cleanup_title(&result.title), first_author)
+}
+
+fn pick_shortest<F>(
+    group: &[SourceResult],
+    getter: F,
+    field: &str,
+    field_sources: &mut BTreeMap<String, String>,
+) -> Option<String>
+where
+    F: Fn(&SourceResult) -> Option<String>,
+{
+    let mut best: Option<(usize, usize, String)> = None;
+    for (index, result) in group.iter().enumerate() {
+        let Some(value) = getter(result) else {
+            continue;
+        };
+        let value = value.trim().to_string();
+        if value.is_empty() {
+            continue;
+        }
+        let len = value.chars().count();
+        if best
+            .as_ref()
+            .map(|(best_len, _, _)| len < *best_len)
+            .unwrap_or(true)
+        {
+            best = Some((len, index, value));
         }
     }
-    out
+    best.map(|(_, index, value)| {
+        field_sources.insert(field.to_string(), group[index].source_label.to_string());
+        value
+    })
+}
+
+fn pick_longest<F>(
+    group: &[SourceResult],
+    getter: F,
+    field: &str,
+    field_sources: &mut BTreeMap<String, String>,
+) -> Option<String>
+where
+    F: Fn(&SourceResult) -> Option<String>,
+{
+    let mut best: Option<(usize, usize, String)> = None;
+    for (index, result) in group.iter().enumerate() {
+        let Some(value) = getter(result) else {
+            continue;
+        };
+        let value = value.trim().to_string();
+        if value.is_empty() {
+            continue;
+        }
+        let len = value.chars().count();
+        if best
+            .as_ref()
+            .map(|(best_len, _, _)| len > *best_len)
+            .unwrap_or(true)
+        {
+            best = Some((len, index, value));
+        }
+    }
+    best.map(|(_, index, value)| {
+        field_sources.insert(field.to_string(), group[index].source_label.to_string());
+        value
+    })
+}
+
+fn merge_group(group: &[SourceResult], query: &QueryCtx) -> Candidate {
+    let mut field_sources: BTreeMap<String, String> = BTreeMap::new();
+    let title = pick_shortest(
+        group,
+        |r| Some(r.title.clone()),
+        "title",
+        &mut field_sources,
+    )
+    .unwrap_or_else(|| "Unknown".to_string());
+    let author = pick_longest(
+        group,
+        |r| Some(r.author.clone()),
+        "author",
+        &mut field_sources,
+    )
+    .unwrap_or_else(|| "Unknown author".to_string());
+    let publisher = pick_shortest(
+        group,
+        |r| r.publisher.clone(),
+        "publisher",
+        &mut field_sources,
+    );
+    let language = pick_shortest(
+        group,
+        |r| r.language.clone(),
+        "language",
+        &mut field_sources,
+    );
+    let series = pick_longest(group, |r| r.series.clone(), "series", &mut field_sources);
+    let series_index = series.as_ref().and_then(|name| {
+        group
+            .iter()
+            .find(|r| r.series.as_deref() == Some(name.as_str()) && r.series_index.is_some())
+            .and_then(|r| r.series_index)
+    });
+    // Fewest tags (calibre `fewer_tags=True`), tie-break by first result.
+    let mut chosen_tags: Vec<String> = Vec::new();
+    let mut tags_source: Option<&str> = None;
+    for result in group {
+        if result.tags.is_empty() {
+            continue;
+        }
+        if chosen_tags.is_empty() || result.tags.len() < chosen_tags.len() {
+            chosen_tags = result.tags.clone();
+            tags_source = Some(result.source_label);
+        }
+    }
+    if let Some(label) = tags_source {
+        field_sources.insert("tags".to_string(), label.to_string());
+    }
+    let chosen_tags: Vec<String> = chosen_tags.into_iter().take(20).collect();
+
+    let mut ratings: Vec<f32> = group
+        .iter()
+        .filter_map(|r| r.rating)
+        .filter(|r| *r > 0.0 && *r <= 5.0)
+        .collect();
+    let rating = if ratings.is_empty() {
+        None
+    } else {
+        let avg: f32 = ratings.iter().sum::<f32>() / ratings.len() as f32;
+        let rounded = (avg * 2.0).round() / 2.0;
+        let contributors: Vec<&str> = group
+            .iter()
+            .filter(|r| r.rating.is_some())
+            .map(|r| r.source_label)
+            .collect();
+        let label = if contributors.len() > 1 {
+            "Average".to_string()
+        } else {
+            contributors.first().copied().unwrap_or("").to_string()
+        };
+        field_sources.insert("rating".to_string(), label);
+        ratings.clear();
+        Some(rounded)
+    };
+
+    let pubdate = group
+        .iter()
+        .filter_map(|r| r.pubdate.as_deref())
+        .filter(|d| util::valid_pubdate(d))
+        .min()
+        .map(|d| {
+            let label = group
+                .iter()
+                .find(|r| r.pubdate.as_deref() == Some(d))
+                .map(|r| r.source_label)
+                .unwrap_or("");
+            field_sources.insert("pubdate".to_string(), label.to_string());
+            d.to_string()
+        });
+    let year = pubdate
+        .as_deref()
+        .and_then(util::year_from_pubdate)
+        .or_else(|| group.iter().filter_map(|r| r.year).min());
+
+    let mut identifiers: BTreeMap<String, String> = BTreeMap::new();
+    let mut identifiers_source: Option<&str> = None;
+    for result in group {
+        for (key, value) in &result.identifiers {
+            if !identifiers.contains_key(key) {
+                identifiers.insert(key.clone(), value.clone());
+                if identifiers_source.is_none() {
+                    identifiers_source = Some(result.source_label);
+                }
+            }
+        }
+    }
+    let isbn = identifiers
+        .get("isbn")
+        .cloned()
+        .or_else(|| group.iter().find_map(|r| r.isbn.clone()));
+    if let Some(value) = &isbn {
+        identifiers
+            .entry("isbn".to_string())
+            .or_insert_with(|| value.clone());
+    }
+    if let Some(label) = identifiers_source {
+        field_sources.insert("identifiers".to_string(), label.to_string());
+    }
+
+    let comments = pick_longest(
+        group,
+        |r| r.comments.clone(),
+        "comments",
+        &mut field_sources,
+    );
+    let mut sources: Vec<String> = Vec::new();
+    for result in group {
+        let label = result.source_label.to_string();
+        if !sources.contains(&label) {
+            sources.push(label);
+        }
+    }
+    let cover_url = group.iter().find_map(|r| {
+        r.cover_url
+            .clone()
+            .or_else(|| r.cover_candidates.first().map(|(u, _)| u.clone()))
+    });
+    let has_cover = group.iter().any(|r| r.has_cover) || cover_url.is_some();
+    let has_summary = comments.is_some() || group.iter().any(|r| r.has_summary);
+    let relevance = if group.is_empty() {
+        0
+    } else {
+        let total: usize = group.iter().map(|r| r.source_rank).sum();
+        (total as f32 / group.len() as f32).round() as u32
+    };
+    let _ = query;
+    Candidate {
+        title,
+        author,
+        year,
+        source: group
+            .first()
+            .map(|r| r.source.to_string())
+            .unwrap_or_else(|| "merged".to_string()),
+        tags: chosen_tags,
+        publisher,
+        language,
+        isbn,
+        series,
+        series_index,
+        rating,
+        pubdate,
+        comments,
+        identifiers,
+        cover_url,
+        cover_preview: None,
+        sources,
+        field_sources,
+        has_cover,
+        has_summary,
+        relevance,
+    }
+}
+
+/// Group results by ISBN (or title+first author) and merge each group like calibre.
+pub fn merge_results(results: &[SourceResult], query: &QueryCtx) -> Vec<Candidate> {
+    let mut order: Vec<String> = Vec::new();
+    let mut groups: HashMap<String, Vec<SourceResult>> = HashMap::new();
+    for result in results {
+        let key = group_key(result);
+        if !groups.contains_key(&key) {
+            order.push(key.clone());
+        }
+        groups.entry(key).or_default().push(result.clone());
+    }
+    let mut candidates: Vec<Candidate> = order
+        .into_iter()
+        .filter_map(|key| groups.remove(&key))
+        .map(|group| merge_group(&group, query))
+        .collect();
+    candidates.sort_by(|a, b| {
+        (a.relevance, source_rank_of(a))
+            .cmp(&(b.relevance, source_rank_of(b)))
+            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+    });
+    candidates.truncate(10);
+    candidates
+}
+
+fn source_rank_of(candidate: &Candidate) -> u32 {
+    candidate.relevance
+}
+
+// ---------------------------------------------------------------------------
+// Cover candidates
+// ---------------------------------------------------------------------------
+
+fn md5_hex(bytes: &[u8]) -> String {
+    let mut hasher = Md5::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Download every cover candidate URL, validate it, build previews and rank by area.
+pub fn collect_cover_options(
+    results: &[SourceResult],
+    client: &dyn HttpClient,
+) -> Vec<CoverOption> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut urls: Vec<(String, String, &'static str)> = Vec::new();
+    for result in results {
+        for (url, label) in &result.cover_candidates {
+            if seen.insert(url.clone()) {
+                urls.push((url.clone(), label.clone(), result.source));
+            }
+        }
+    }
+    let mut options: Vec<CoverOption> = Vec::new();
+    for (url, label, source) in urls.into_iter().take(10) {
+        let Ok(bytes) = client.get_bytes(&url) else {
+            continue;
+        };
+        if source == "googlebooks" && GOOGLE_DUMMY_MD5.contains(&md5_hex(&bytes).as_str()) {
+            continue;
+        }
+        let Some((preview, width, height)) = crate::covers::image_data_url(&bytes, 240) else {
+            continue;
+        };
+        if width < 50 || height < 50 {
+            continue;
+        }
+        options.push(CoverOption {
+            source: source.to_string(),
+            label,
+            url,
+            width,
+            height,
+            preview,
+        });
+    }
+    options.sort_by(|a, b| {
+        (b.width as u64 * b.height as u64).cmp(&(a.width as u64 * a.height as u64))
+    });
+    options.truncate(5);
+    options
+}
+
+// ---------------------------------------------------------------------------
+// Fetch orchestration
+// ---------------------------------------------------------------------------
+
+fn fetch_source(query: &QueryCtx, make_url: fn(&BookMeta) -> String, meta: &BookMeta) -> String {
+    let _ = query;
+    make_url(meta)
+}
+
+/// Run every enabled source, validate, rank, merge, and build cover candidates.
+pub fn fetch_outcome(
+    meta: &BookMeta,
+    client: &dyn HttpClient,
+    policy: &FetchPolicy,
+    throttle: &Mutex<HashMap<String, Instant>>,
+    sources: &MetadataSources,
+) -> Result<FetchOutcome> {
+    if !sources.google_books && !sources.open_library {
+        return Err(CoreError::Metadata(
+            "enable a metadata source in Settings".to_string(),
+        ));
+    }
+    let query = QueryCtx::from_meta(meta);
+    let has_query = query.isbn.is_some()
+        || !title_tokens(&meta.title).is_empty()
+        || !author_tokens(&meta.author).is_empty();
+    if !has_query {
+        return Err(CoreError::Metadata(
+            "not enough metadata to search: add a title, author or ISBN".to_string(),
+        ));
+    }
+    let mut errors: Vec<SourceFailure> = Vec::new();
+    let mut all: Vec<SourceResult> = Vec::new();
+
+    if sources.google_books {
+        let url = fetch_source(&query, google_books_url, meta);
+        match get_with_retry(client, &url, policy, throttle) {
+            Ok(body) => {
+                let parsed = parse_google_books(&body);
+                let validated = validate_results(parsed, &query);
+                let ranked = rank_results(validated, &query);
+                all.extend(ranked);
+            }
+            Err(error) => errors.push(SourceFailure {
+                source: "Google Books".to_string(),
+                message: error,
+            }),
+        }
+    }
+    if sources.open_library {
+        let url = fetch_source(&query, open_library_url, meta);
+        match get_with_retry(client, &url, policy, throttle) {
+            Ok(body) => {
+                let parsed = parse_open_library(&body);
+                let validated = validate_results(parsed, &query);
+                let ranked = rank_results(validated, &query);
+                all.extend(ranked);
+            }
+            Err(error) => errors.push(SourceFailure {
+                source: "Open Library".to_string(),
+                message: error,
+            }),
+        }
+    }
+
+    let covers = if all.is_empty() {
+        Vec::new()
+    } else {
+        collect_cover_options(&all, client)
+    };
+    let mut candidates = merge_results(&all, &query);
+    for candidate in &mut candidates {
+        if let Some(url) = candidate.cover_url.as_deref() {
+            if let Some(option) = covers.iter().find(|c| c.url == url) {
+                candidate.cover_preview = Some(option.preview.clone());
+            }
+        }
+    }
+    Ok(FetchOutcome {
+        candidates,
+        covers,
+        errors,
+    })
+}
+
+/// Wrapper that returns merged candidates with the default (both-sources) configuration.
+pub fn fetch_candidates_with_policy(
+    meta: &BookMeta,
+    client: &dyn HttpClient,
+    policy: &FetchPolicy,
+    throttle: &Mutex<HashMap<String, Instant>>,
+) -> Result<Vec<Candidate>> {
+    let outcome = fetch_outcome(meta, client, policy, throttle, &MetadataSources::default())?;
+    if !outcome.candidates.is_empty() {
+        return Ok(outcome.candidates);
+    }
+    if !outcome.errors.is_empty() {
+        let detail = outcome
+            .errors
+            .iter()
+            .map(|e| format!("{}: {}", e.source, e.message))
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(CoreError::Metadata(format!(
+            "metadata fetch failed: {detail}"
+        )));
+    }
+    Err(CoreError::Metadata(
+        "no metadata candidates found".to_string(),
+    ))
+}
+
+/// Convenience wrapper used by tests and single-shot callers.
+pub fn fetch_candidates(meta: &BookMeta, client: &dyn HttpClient) -> Result<Vec<Candidate>> {
+    let throttle = Mutex::new(HashMap::new());
+    fetch_candidates_with_policy(meta, client, &FetchPolicy::instant(), &throttle)
+}
+
+/// Attach a small `data:` preview to candidates (legacy helper kept for tests).
+pub fn preview_data_url(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() || bytes.len() > 200 * 1024 {
+        return None;
+    }
+    let mime = if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "image/png"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
 }

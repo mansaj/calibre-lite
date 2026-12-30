@@ -124,3 +124,44 @@ pub fn thumb_data_url(
     let encoded = base64::engine::general_purpose::STANDARD.encode(&jpeg);
     Some(format!("data:image/jpeg;base64,{encoded}"))
 }
+
+/// Decode arbitrary image bytes, validate dimensions and return a small JPEG preview
+/// data URL plus the original pixel dimensions. Used by metadata cover candidates.
+pub fn image_data_url(bytes: &[u8], max_edge: u32) -> Option<(String, u32, u32)> {
+    image_mime(bytes)?;
+    if bytes.len() > 20 * 1024 * 1024 {
+        return None;
+    }
+    let (width, height) = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()?;
+    if width == 0
+        || height == 0
+        || width > MAX_SOURCE_EDGE
+        || height > MAX_SOURCE_EDGE
+        || u64::from(width) * u64::from(height) > MAX_SOURCE_PIXELS
+    {
+        return None;
+    }
+    let image = image::load_from_memory(bytes).ok()?;
+    let scale = (max_edge as f32) / (width.max(height) as f32);
+    let (tw, th) = if scale < 1.0 {
+        (
+            ((width as f32 * scale).round() as u32).max(1),
+            ((height as f32 * scale).round() as u32).max(1),
+        )
+    } else {
+        (width, height)
+    };
+    let resized = image.thumbnail(tw, th).to_rgb8();
+    let mut jpeg = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, JPEG_QUALITY);
+    encoder.encode_image(&resized).ok()?;
+    if jpeg.is_empty() {
+        return None;
+    }
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&jpeg);
+    Some((format!("data:image/jpeg;base64,{encoded}"), width, height))
+}

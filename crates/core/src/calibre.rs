@@ -197,10 +197,13 @@ pub fn parse_calibre_opf(xml: &str) -> Option<BookMeta> {
     let mut date: Option<String> = None;
     let mut subjects: Vec<String> = Vec::new();
     let mut identifiers: Vec<String> = Vec::new();
+    let mut description: Option<String> = None;
+    let mut rating: Option<f32> = None;
     let mut series: Option<String> = None;
     let mut series_index: Option<f32> = None;
     let mut current: Option<&'static str> = None;
     let mut text_buf = String::new();
+    let mut current_scheme: Option<String> = None;
 
     loop {
         match reader.read_event() {
@@ -232,18 +235,40 @@ pub fn parse_calibre_opf(xml: &str) -> Option<BookMeta> {
                 "identifier" => {
                     current = Some("identifier");
                     text_buf.clear();
+                    current_scheme = e.attributes().flatten().find_map(|attr| {
+                        let key = attr.key.as_ref().to_ascii_lowercase();
+                        if key.ends_with("scheme") {
+                            attr.normalized_value(quick_xml::XmlVersion::Explicit1_0)
+                                .ok()
+                                .map(|v| v.trim().to_ascii_lowercase())
+                        } else {
+                            None
+                        }
+                    });
                 }
-                "meta" => read_meta_attrs(&e, &mut series, &mut series_index),
+                "description" => {
+                    current = Some("description");
+                    text_buf.clear();
+                }
+                "meta" => read_meta_attrs(&e, &mut series, &mut series_index, &mut rating),
                 _ => {}
             },
             Ok(Event::Empty(e)) => {
                 if local_name(e.name().as_ref()) == "meta" {
-                    read_meta_attrs(&e, &mut series, &mut series_index);
+                    read_meta_attrs(&e, &mut series, &mut series_index, &mut rating);
                 }
             }
             Ok(Event::Text(t)) => {
                 if current.is_some() {
                     text_buf.push_str(&t.xml10_content());
+                }
+            }
+            Ok(Event::GeneralRef(e)) => {
+                if current.is_some() {
+                    match e.resolve_char_ref() {
+                        Ok(Some(ch)) => text_buf.push(ch),
+                        _ => text_buf.push_str(&util::xml_entity(&e)),
+                    }
                 }
             }
             Ok(Event::End(e)) => {
@@ -259,6 +284,7 @@ pub fn parse_calibre_opf(xml: &str) -> Option<BookMeta> {
                             | "date"
                             | "subject"
                             | "identifier"
+                            | "description"
                     )
                 {
                     let which = current.take();
@@ -271,7 +297,18 @@ pub fn parse_calibre_opf(xml: &str) -> Option<BookMeta> {
                             Some("language") if language.is_none() => language = Some(trimmed),
                             Some("date") if date.is_none() => date = Some(trimmed),
                             Some("subject") => subjects.push(trimmed),
-                            Some("identifier") => identifiers.push(trimmed),
+                            Some("identifier") => {
+                                let value = match current_scheme.take() {
+                                    Some(scheme) if !trimmed.contains(':') => {
+                                        format!("{scheme}:{trimmed}")
+                                    }
+                                    _ => trimmed,
+                                };
+                                identifiers.push(value);
+                            }
+                            Some("description") if description.is_none() => {
+                                description = Some(trimmed)
+                            }
                             _ => {}
                         }
                     }
@@ -284,6 +321,11 @@ pub fn parse_calibre_opf(xml: &str) -> Option<BookMeta> {
     }
 
     let title = title?;
+    let id_map = util::collect_identifiers(&identifiers);
+    let isbn = id_map
+        .get("isbn")
+        .cloned()
+        .or_else(|| identifiers.iter().find_map(|i| util::clean_isbn(i)));
     Some(BookMeta {
         title,
         author: author.unwrap_or_else(|| "Unknown author".to_string()),
@@ -293,7 +335,14 @@ pub fn parse_calibre_opf(xml: &str) -> Option<BookMeta> {
         year: date.as_deref().and_then(util::year_from_date),
         publisher,
         language,
-        isbn: identifiers.iter().find_map(|i| util::clean_isbn(i)),
+        isbn,
+        rating,
+        pubdate: date.as_deref().and_then(util::date_string),
+        comments: description
+            .as_deref()
+            .map(util::strip_html)
+            .filter(|c| !c.is_empty()),
+        identifiers: id_map,
         legacy_tag: None,
         cover: None,
     })
@@ -303,6 +352,7 @@ fn read_meta_attrs(
     e: &quick_xml::events::BytesStart,
     series: &mut Option<String>,
     series_index: &mut Option<f32>,
+    rating: &mut Option<f32>,
 ) {
     let mut name: Option<String> = None;
     let mut content: Option<String> = None;
@@ -332,6 +382,13 @@ fn read_meta_attrs(
                     if v.is_finite() && v >= 0.0 {
                         *series_index = Some(v);
                     }
+                }
+            }
+        }
+        Some("calibre:rating") if rating.is_none() => {
+            if let Some(c) = content {
+                if let Ok(v) = c.trim().parse::<f32>() {
+                    *rating = Some((v / 2.0).clamp(0.0, 5.0));
                 }
             }
         }

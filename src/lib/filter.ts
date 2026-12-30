@@ -16,6 +16,10 @@ export interface BookMeta {
   publisher?: string | null;
   language?: string | null;
   isbn?: string | null;
+  rating?: number | null;
+  pubdate?: string | null;
+  comments?: string | null;
+  identifiers?: Record<string, string> | null;
   cover?: string | null;
 }
 
@@ -35,8 +39,44 @@ export interface Candidate {
   publisher?: string | null;
   language?: string | null;
   isbn?: string | null;
+  series?: string | null;
+  series_index?: number | null;
+  rating?: number | null;
+  pubdate?: string | null;
+  comments?: string | null;
+  identifiers?: Record<string, string>;
   cover_url?: string | null;
   cover_preview?: string | null;
+  sources?: string[];
+  field_sources?: Record<string, string>;
+  has_cover?: boolean;
+  has_summary?: boolean;
+  relevance?: number;
+}
+
+export interface CoverOption {
+  source: string;
+  label: string;
+  url: string;
+  width: number;
+  height: number;
+  preview: string;
+}
+
+export interface SourceFailure {
+  source: string;
+  message: string;
+}
+
+export interface FetchOutcome {
+  candidates: Candidate[];
+  covers: CoverOption[];
+  errors: SourceFailure[];
+}
+
+export interface MetadataSources {
+  google_books: boolean;
+  open_library: boolean;
 }
 
 export interface ImportOutcome {
@@ -65,6 +105,7 @@ export interface DuplicateGroup {
 export interface AppSettingsView {
   auto_fetch_metadata: boolean;
   watch_folder?: string | null;
+  metadata_sources?: MetadataSources;
 }
 
 export interface KindleSettings {
@@ -89,6 +130,10 @@ export interface MetaPatch {
   publisher?: string | null;
   language?: string | null;
   isbn?: string | null;
+  rating?: number | null;
+  pubdate?: string | null;
+  comments?: string | null;
+  identifiers?: Record<string, string>;
 }
 
 // Lower-case, accent-stripped text used for search comparison.

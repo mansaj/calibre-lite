@@ -71,3 +71,38 @@ fn missing_file_is_not_found() {
     let err = metadata::extract(&fixture("does-not-exist.epub")).expect_err("must fail");
     assert!(matches!(err, calibre_lite_core::CoreError::NotFound(_)));
 }
+
+#[test]
+fn calibre_opf_parses_description_rating_identifiers_and_date() {
+    let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+    <dc:title>The Sample Book</dc:title>
+    <dc:creator>Ada Author</dc:creator>
+    <dc:publisher>Acme Press</dc:publisher>
+    <dc:language>en</dc:language>
+    <dc:date>1921-05-01T00:00:00+00:00</dc:date>
+    <dc:description>&lt;p&gt;A &lt;b&gt;great&lt;/b&gt; book.&lt;/p&gt;</dc:description>
+    <dc:subject>Fiction</dc:subject>
+    <dc:identifier opf:scheme="ISBN">9783161484100</dc:identifier>
+    <dc:identifier opf:scheme="GOOGLE">g1</dc:identifier>
+    <meta name="calibre:rating" content="8"/>
+    <meta name="calibre:series" content="Saga"/>
+    <meta name="calibre:series_index" content="2"/>
+  </metadata>
+</package>"#;
+    let meta = calibre_lite_core::calibre::parse_calibre_opf(xml).unwrap();
+    assert_eq!(meta.publisher.as_deref(), Some("Acme Press"));
+    assert_eq!(meta.language.as_deref(), Some("en"));
+    assert_eq!(meta.comments.as_deref(), Some("A great book."));
+    assert_eq!(meta.rating, Some(4.0));
+    assert_eq!(meta.pubdate.as_deref(), Some("1921-05-01"));
+    assert_eq!(meta.year, Some(1921));
+    assert_eq!(meta.isbn.as_deref(), Some("9783161484100"));
+    assert_eq!(
+        meta.identifiers.get("google").map(String::as_str),
+        Some("g1")
+    );
+    assert_eq!(meta.series.as_deref(), Some("Saga"));
+    assert_eq!(meta.series_index, Some(2.0));
+}

@@ -1,6 +1,6 @@
 <script lang="ts">
   import * as api from "../api";
-  import type { Book, KindleSettings, KindleSettingsView } from "../filter";
+  import type { Book, KindleSettings, KindleSettingsView, MetadataSources } from "../filter";
   import { pickDirectory } from "../dialog";
   import Dialog from "./Dialog.svelte";
   import Icon from "./Icon.svelte";
@@ -25,6 +25,7 @@
 
   let autoFetch = $state(false);
   let watchFolder = $state<string | null>(null);
+  let metadataSources = $state<MetadataSources>({ google_books: true, open_library: true });
   let loading = $state(true);
   let saving = $state(false);
   let error = $state<string | null>(null);
@@ -51,10 +52,28 @@
       const s = await api.getSettings();
       autoFetch = Boolean(s.auto_fetch_metadata);
       watchFolder = s.watch_folder ?? null;
+      metadataSources = s.metadata_sources ?? { google_books: true, open_library: true };
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
       loading = false;
+    }
+  }
+
+  async function toggleSource(key: keyof MetadataSources) {
+    const next = { ...metadataSources, [key]: !metadataSources[key] };
+    saving = true;
+    error = null;
+    message = null;
+    try {
+      await api.setMetadataSources(next);
+      metadataSources = next;
+      const label = key === "google_books" ? "Google Books" : "Open Library";
+      message = `${label} metadata source ${next[key] ? "enabled" : "disabled"}.`;
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    } finally {
+      saving = false;
     }
   }
 
@@ -189,6 +208,39 @@
           Runs in the background for newly imported books with no author, one book at a time.
           Empty fields are filled from the top candidate; existing values are never overwritten.
           Open the Activity panel in the app bar to follow progress and errors.
+        </p>
+      </section>
+      <section class="field">
+        <span class="field-label">Metadata sources</span>
+        <div class="toggle-row">
+          <span>Google Books</span>
+          <button
+            class="toggle"
+            role="switch"
+            aria-checked={metadataSources.google_books}
+            aria-label="Google Books metadata source"
+            disabled={saving}
+            onclick={() => toggleSource("google_books")}
+          >
+            {metadataSources.google_books ? "On" : "Off"}
+          </button>
+        </div>
+        <div class="toggle-row">
+          <span>Open Library</span>
+          <button
+            class="toggle"
+            role="switch"
+            aria-checked={metadataSources.open_library}
+            aria-label="Open Library metadata source"
+            disabled={saving}
+            onclick={() => toggleSource("open_library")}
+          >
+            {metadataSources.open_library ? "On" : "Off"}
+          </button>
+        </div>
+        <p class="hint">
+          Fetch metadata searches every enabled source, then merges the best fields and ranks each
+          source's covers. Disable a source if it is rate limiting or you prefer the other's data.
         </p>
       </section>
       <section class="field">

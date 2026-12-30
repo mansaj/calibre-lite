@@ -10,7 +10,7 @@ use crate::types::{
     Book, BookMeta, CoverImage, FormatFile, MetaPatch, Sidecar, TrashEntry, TrashManifest,
 };
 use crate::util;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -272,7 +272,80 @@ impl Library {
             book.meta.language = language.and_then(non_empty);
         }
         if let Some(isbn) = patch.isbn {
-            book.meta.isbn = isbn.and_then(non_empty).map(|s| s.replace(['-', ' '], ""));
+            let cleaned = isbn.and_then(non_empty).map(|s| s.replace(['-', ' '], ""));
+            match &cleaned {
+                Some(value) => {
+                    book.meta
+                        .identifiers
+                        .insert("isbn".to_string(), value.clone());
+                }
+                None => {
+                    book.meta.identifiers.remove("isbn");
+                }
+            }
+            book.meta.isbn = cleaned;
+        }
+        if let Some(identifiers) = patch.identifiers {
+            let mut cleaned: BTreeMap<String, String> = BTreeMap::new();
+            for (key, value) in identifiers {
+                let key = key.trim().to_ascii_lowercase();
+                let raw = value.trim();
+                if key.is_empty() || raw.is_empty() {
+                    continue;
+                }
+                if !key
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                {
+                    return Err(CoreError::InvalidLibrary(
+                        "identifier keys may only contain letters, digits, _ or -".into(),
+                    ));
+                }
+                let val = if key == "isbn" {
+                    raw.replace(['-', ' '], "")
+                } else {
+                    raw.to_string()
+                };
+                if key == "isbn" && !util::valid_isbn(&val) {
+                    return Err(CoreError::InvalidLibrary(
+                        "ISBN must have 10 or 13 characters".into(),
+                    ));
+                }
+                cleaned.insert(key, val);
+            }
+            book.meta.isbn = cleaned.get("isbn").cloned();
+            book.meta.identifiers = cleaned;
+        }
+        if let Some(rating) = patch.rating {
+            match rating {
+                Some(value) if !value.is_finite() || !(0.0..=5.0).contains(&value) => {
+                    return Err(CoreError::InvalidLibrary(
+                        "rating must be between 0 and 5".into(),
+                    ));
+                }
+                Some(value) => book.meta.rating = Some((value * 2.0).round() / 2.0),
+                None => book.meta.rating = None,
+            }
+        }
+        if let Some(pubdate) = patch.pubdate {
+            match pubdate {
+                Some(value) => {
+                    let value = value.trim().to_string();
+                    if !util::valid_pubdate(&value) {
+                        return Err(CoreError::InvalidLibrary(
+                            "published date must be YYYY, YYYY-MM or YYYY-MM-DD".into(),
+                        ));
+                    }
+                    if let Some(year) = util::year_from_pubdate(&value) {
+                        book.meta.year = Some(year);
+                    }
+                    book.meta.pubdate = Some(value);
+                }
+                None => book.meta.pubdate = None,
+            }
+        }
+        if let Some(comments) = patch.comments {
+            book.meta.comments = comments.and_then(non_empty);
         }
         // Deprecated single-tag patch maps onto the tag list.
         if let Some(tag) = patch.tag {
@@ -373,6 +446,20 @@ impl Library {
             }
             if meta.isbn.is_none() {
                 meta.isbn = entry.meta.isbn.clone();
+            }
+            if meta.rating.is_none() {
+                meta.rating = entry.meta.rating;
+            }
+            if meta.pubdate.is_none() {
+                meta.pubdate = entry.meta.pubdate.clone();
+            }
+            if meta.comments.is_none() {
+                meta.comments = entry.meta.comments.clone();
+            }
+            for (key, value) in &entry.meta.identifiers {
+                meta.identifiers
+                    .entry(key.clone())
+                    .or_insert_with(|| value.clone());
             }
             for tag in &entry.meta.tags {
                 if !meta.tags.iter().any(|t| t == tag) {
@@ -704,6 +791,21 @@ impl Library {
             }
             if keep.meta.isbn.is_none() {
                 keep.meta.isbn = other.meta.isbn.clone();
+            }
+            if keep.meta.rating.is_none() {
+                keep.meta.rating = other.meta.rating;
+            }
+            if keep.meta.pubdate.is_none() {
+                keep.meta.pubdate = other.meta.pubdate.clone();
+            }
+            if keep.meta.comments.is_none() {
+                keep.meta.comments = other.meta.comments.clone();
+            }
+            for (key, value) in &other.meta.identifiers {
+                keep.meta
+                    .identifiers
+                    .entry(key.clone())
+                    .or_insert_with(|| value.clone());
             }
             for tag in &other.meta.tags {
                 if !keep.meta.tags.iter().any(|t| t == tag) {

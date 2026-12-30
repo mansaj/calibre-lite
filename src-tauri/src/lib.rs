@@ -4,7 +4,8 @@ pub mod service;
 
 use calibre_lite_core::duplicates::DuplicateGroup;
 use calibre_lite_core::{
-    AppSettings, Book, Candidate, CoreError, KindleSettings, MetaPatch, TrashEntry,
+    AppSettings, Book, CoreError, FetchOutcome, KindleSettings, MetaPatch, MetadataSources,
+    TrashEntry,
 };
 use serde::Serialize;
 use service::{ApplyOutcome, CalibreOutcome, ImportOutcome, Service};
@@ -196,9 +197,9 @@ fn update_book(state: Svc<'_>, id: String, patch: MetaPatch) -> Result<Book, Str
     state.update_book(&id, patch).map_err(err)
 }
 
-/// Fetch metadata candidates from the bibliographic sources.
+/// Fetch metadata candidates, cover options and per-source errors.
 #[tauri::command]
-async fn fetch_metadata(state: Svc<'_>, id: String) -> Result<Vec<Candidate>, String> {
+async fn fetch_metadata(state: Svc<'_>, id: String) -> Result<FetchOutcome, String> {
     let svc = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || svc.fetch_metadata(&id))
         .await
@@ -301,6 +302,12 @@ async fn empty_trash(state: Svc<'_>) -> Result<usize, String> {
         .map_err(err)
 }
 
+/// Persist the enabled metadata sources.
+#[tauri::command]
+fn set_metadata_sources(state: Svc<'_>, sources: MetadataSources) -> Result<(), String> {
+    state.set_metadata_sources(sources).map_err(err)
+}
+
 /// Start the Tauri application.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -360,6 +367,7 @@ pub fn run() {
             send_to_kindle_usb,
             convert_to_kindle,
             fetch_metadata,
+            set_metadata_sources,
             cover_thumb_url,
             list_trash,
             restore_trash,
