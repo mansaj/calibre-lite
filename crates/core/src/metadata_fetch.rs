@@ -123,6 +123,18 @@ impl FetchPolicy {
     }
 }
 
+fn friendly_rate_error(host: &str) -> String {
+    if host.contains("googleapis.com") {
+        "Google Books quota/rate limit reached — add a Google Books API key in Settings or try again later".to_string()
+    } else if host.contains("openlibrary.org") || host.ends_with("openlibrary.org") {
+        "Open Library is rate limiting requests; try again in a moment".to_string()
+    } else if host.contains("archive.org") {
+        "Internet Archive is rate limiting requests; try again in a moment".to_string()
+    } else {
+        format!("{host} is rate limiting requests; try again in a moment")
+    }
+}
+
 fn host_of(url: &str) -> String {
     url.split("://")
         .nth(1)
@@ -185,11 +197,16 @@ fn get_with_retry(
         match client.get(url) {
             Ok(body) => return Ok(body),
             Err(error) => {
+                // Google's anonymous daily quota does not recover in seconds: fail fast.
+                if is_rate_limited(&error)
+                    && host.contains("googleapis.com")
+                    && error.starts_with("RATE_LIMITED:429")
+                {
+                    return Err(friendly_rate_error(&host));
+                }
                 if !is_rate_limited(&error) || attempt >= policy.max_retries {
                     if is_rate_limited(&error) {
-                        return Err(format!(
-                            "{host} is rate limiting requests; try again in a moment"
-                        ));
+                        return Err(friendly_rate_error(&host));
                     }
                     return Err(error);
                 }
@@ -386,11 +403,41 @@ pub fn google_query(meta: &BookMeta) -> String {
     parts.join(" ")
 }
 
-/// Full Google Books API URL for a book.
-pub fn google_books_url(meta: &BookMeta) -> String {
-    format!(
+/// Full Google Books API URL for a book, optionally with an API key.
+pub fn google_books_url(meta: &BookMeta, api_key: Option<&str>) -> String {
+    let mut url = format!(
         "https://www.googleapis.com/books/v1/volumes?q={}&maxResults=20&printType=books",
         util::percent_encode(&google_query(meta))
+    );
+    if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+        url.push_str("&key=");
+        url.push_str(&util::percent_encode(key));
+    }
+    url
+}
+
+/// Internet Archive advanced search query (lucene).
+pub fn internet_archive_query(meta: &BookMeta) -> String {
+    if let Some(isbn) = query_isbn(meta) {
+        return format!("isbn:({isbn})");
+    }
+    let tokens = title_tokens(&meta.title);
+    let authors = author_tokens(&meta.author);
+    let mut parts: Vec<String> = Vec::new();
+    if !tokens.is_empty() {
+        parts.push(format!("title:({})", tokens.join(" AND ")));
+    }
+    if !authors.is_empty() {
+        parts.push(format!("creator:({})", authors.join(" AND ")));
+    }
+    parts.join(" AND ")
+}
+
+/// Full Internet Archive advanced search URL.
+pub fn internet_archive_url(meta: &BookMeta) -> String {
+    format!(
+        "https://archive.org/advancedsearch.php?q={}&fl[]=identifier&fl[]=title&fl[]=creator&fl[]=publisher&fl[]=date&fl[]=language&fl[]=subject&fl[]=isbn&fl[]=description&rows=20&page=1&output=json",
+        util::percent_encode(&internet_archive_query(meta))
     )
 }
 
@@ -667,18 +714,24 @@ fn first_string(value: &Value, key: &str) -> Option<String> {
 }
 
 fn string_list(value: &Value, key: &str) -> Vec<String> {
-    value
-        .get(key)
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
+    match value.get(key) {
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            if t.is_empty() {
+                Vec::new()
+            } else {
+                vec![t.to_string()]
+            }
+        }
+        Some(Value::Array(list)) => list
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// Parse an Open Library `/search.json` response into raw source results.
@@ -722,10 +775,7 @@ pub fn parse_open_library(body: &str) -> Vec<SourceResult> {
         let language = string_list(doc, "language")
             .into_iter()
             .find_map(|l| canonical_lang(&l));
-        let tags: Vec<String> = util::clean_tags(string_list(doc, "subject"))
-            .into_iter()
-            .take(20)
-            .collect();
+        let tags: Vec<String> = util::clean_subjects(&string_list(doc, "subject"));
         let mut all_isbns: Vec<String> = Vec::new();
         for raw in string_list(doc, "isbn") {
             if let Some(clean) = util::clean_isbn(&raw) {
@@ -800,6 +850,93 @@ pub fn parse_open_library(body: &str) -> Vec<SourceResult> {
             source_rank: rank,
             has_cover,
             has_summary: false,
+        });
+    }
+    out
+}
+
+/// Parse an Internet Archive advancedsearch JSON response into raw source results.
+pub fn parse_internet_archive(body: &str) -> Vec<SourceResult> {
+    let Ok(json) = serde_json::from_str::<Value>(body) else {
+        return Vec::new();
+    };
+    let docs = json
+        .get("response")
+        .and_then(|r| r.get("docs"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for (rank, doc) in docs.iter().enumerate() {
+        let identifier = string_field(doc, "identifier").unwrap_or_default();
+        if identifier.is_empty() {
+            continue;
+        }
+        let title = string_field(doc, "title").unwrap_or_default();
+        if title.is_empty() {
+            continue;
+        }
+        let authors = string_list(doc, "creator");
+        let author = if authors.is_empty() {
+            "Unknown author".to_string()
+        } else {
+            authors.join(" & ")
+        };
+        let publisher = first_string(doc, "publisher");
+        let raw_date = first_string(doc, "date");
+        let pubdate = raw_date.as_deref().and_then(util::date_string);
+        let year = pubdate
+            .as_deref()
+            .and_then(util::year_from_pubdate)
+            .or_else(|| raw_date.as_deref().and_then(util::year_from_date));
+        let language = string_list(doc, "language")
+            .into_iter()
+            .find_map(|l| canonical_lang(&l));
+        let tags = util::clean_subjects(&string_list(doc, "subject"));
+        let description = first_string(doc, "description").map(|d| util::strip_html(&d));
+        let comments = description.filter(|c| !c.is_empty());
+        let mut all_isbns: Vec<String> = Vec::new();
+        for raw in string_list(doc, "isbn") {
+            if let Some(clean) = util::clean_isbn(&raw) {
+                if !all_isbns.contains(&clean) {
+                    all_isbns.push(clean);
+                }
+            }
+        }
+        let isbn = all_isbns
+            .iter()
+            .find(|i| i.len() == 13)
+            .or_else(|| all_isbns.first())
+            .cloned();
+        let mut identifiers = BTreeMap::new();
+        identifiers.insert("internetarchive".to_string(), identifier.clone());
+        if let Some(value) = &isbn {
+            identifiers.insert("isbn".to_string(), value.clone());
+        }
+        let cover_url = format!("https://archive.org/services/img/{identifier}");
+        let has_summary = comments.is_some();
+        out.push(SourceResult {
+            source: "internetarchive",
+            source_label: "Internet Archive",
+            title,
+            author,
+            series: None,
+            series_index: None,
+            tags,
+            rating: None,
+            publisher,
+            pubdate,
+            year,
+            language,
+            isbn,
+            all_isbns,
+            identifiers,
+            comments,
+            cover_url: Some(cover_url.clone()),
+            cover_candidates: vec![(cover_url, "Internet Archive".to_string())],
+            source_rank: rank,
+            has_cover: true,
+            has_summary,
         });
     }
     out
@@ -880,7 +1017,7 @@ fn rank_score(result: &SourceResult, query: &QueryCtx) -> (u8, u8, u8, u8, u8, i
         2
     };
     // Google's cached cover URL is unreliable in calibre's ranking (neutral).
-    let cover_score = if result.source == "openlibrary" {
+    let cover_score = if result.source == "openlibrary" || result.source == "internetarchive" {
         if result.has_cover {
             1
         } else {
@@ -1230,7 +1367,7 @@ pub fn collect_cover_options(
         }
     }
     let mut options: Vec<CoverOption> = Vec::new();
-    for (url, label, source) in urls.into_iter().take(10) {
+    for (url, label, source) in urls.into_iter().take(12) {
         let Ok(bytes) = client.get_bytes(&url) else {
             continue;
         };
@@ -1276,7 +1413,19 @@ pub fn fetch_outcome(
     throttle: &Mutex<HashMap<String, Instant>>,
     sources: &MetadataSources,
 ) -> Result<FetchOutcome> {
-    if !sources.google_books && !sources.open_library {
+    fetch_outcome_with_key(meta, client, policy, throttle, sources, None)
+}
+
+/// Same as `fetch_outcome` with an optional Google Books API key.
+pub fn fetch_outcome_with_key(
+    meta: &BookMeta,
+    client: &dyn HttpClient,
+    policy: &FetchPolicy,
+    throttle: &Mutex<HashMap<String, Instant>>,
+    sources: &MetadataSources,
+    google_api_key: Option<&str>,
+) -> Result<FetchOutcome> {
+    if !sources.google_books && !sources.open_library && !sources.internet_archive {
         return Err(CoreError::Metadata(
             "enable a metadata source in Settings".to_string(),
         ));
@@ -1294,7 +1443,7 @@ pub fn fetch_outcome(
     let mut all: Vec<SourceResult> = Vec::new();
 
     if sources.google_books {
-        let url = fetch_source(&query, google_books_url, meta);
+        let url = google_books_url(meta, google_api_key);
         match get_with_retry(client, &url, policy, throttle) {
             Ok(body) => {
                 let parsed = parse_google_books(&body);
@@ -1319,6 +1468,22 @@ pub fn fetch_outcome(
             }
             Err(error) => errors.push(SourceFailure {
                 source: "Open Library".to_string(),
+                message: error,
+            }),
+        }
+    }
+
+    if sources.internet_archive {
+        let url = internet_archive_url(meta);
+        match get_with_retry(client, &url, policy, throttle) {
+            Ok(body) => {
+                let parsed = parse_internet_archive(&body);
+                let validated = validate_results(parsed, &query);
+                let ranked = rank_results(validated, &query);
+                all.extend(ranked);
+            }
+            Err(error) => errors.push(SourceFailure {
+                source: "Internet Archive".to_string(),
                 message: error,
             }),
         }

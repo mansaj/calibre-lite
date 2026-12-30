@@ -4,8 +4,8 @@ pub mod service;
 
 use calibre_lite_core::duplicates::DuplicateGroup;
 use calibre_lite_core::{
-    AppSettings, Book, CoreError, FetchOutcome, KindleSettings, MetaPatch, MetadataSources,
-    TrashEntry,
+    AppSettings, Book, CoreError, CoverFetchOutcome, FetchOutcome, KindleSettings, MetaPatch,
+    MetadataSources, TrashEntry,
 };
 use serde::Serialize;
 use service::{ApplyOutcome, CalibreOutcome, ImportOutcome, Service};
@@ -308,6 +308,39 @@ fn set_metadata_sources(state: Svc<'_>, sources: MetadataSources) -> Result<(), 
     state.set_metadata_sources(sources).map_err(err)
 }
 
+/// Apply a local image file as a book's cover.
+#[tauri::command]
+async fn apply_cover_file(state: Svc<'_>, id: String, path: String) -> Result<Book, String> {
+    let svc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || svc.apply_cover_file(&id, &path).map_err(err))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Remove a book's cover image.
+#[tauri::command]
+async fn remove_cover(state: Svc<'_>, id: String) -> Result<Book, String> {
+    let svc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || svc.remove_cover(&id).map_err(err))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Fetch cover candidates only for a book.
+#[tauri::command]
+async fn fetch_covers(state: Svc<'_>, id: String) -> Result<CoverFetchOutcome, String> {
+    let svc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || svc.fetch_covers(&id).map_err(err))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Persist the optional Google Books API key.
+#[tauri::command]
+fn set_google_api_key(state: Svc<'_>, key: Option<String>) -> Result<(), String> {
+    state.set_google_api_key(key).map_err(err)
+}
+
 /// Start the Tauri application.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -367,7 +400,11 @@ pub fn run() {
             send_to_kindle_usb,
             convert_to_kindle,
             fetch_metadata,
+            fetch_covers,
+            apply_cover_file,
+            remove_cover,
             set_metadata_sources,
+            set_google_api_key,
             cover_thumb_url,
             list_trash,
             restore_trash,

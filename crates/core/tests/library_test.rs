@@ -561,3 +561,38 @@ fn update_meta_rejects_bad_rating_pubdate_and_identifier_keys() {
             && cleared.meta.comments.is_none()
     );
 }
+
+#[test]
+fn opening_a_library_with_an_empty_index_rebuilds_from_sidecars() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("library");
+    let src = copy_fixture("sample.epub", tmp.path());
+    {
+        let mut lib = Library::open(&root).unwrap();
+        lib.import_files(&[src]).unwrap();
+        assert_eq!(lib.list_books().unwrap().len(), 1);
+    }
+    std::fs::remove_file(root.join(".calibre-lite").join("index.sqlite")).unwrap();
+    let reopened = Library::open(&root).unwrap();
+    assert_eq!(reopened.list_books().unwrap().len(), 1);
+    assert_eq!(
+        reopened.list_books().unwrap()[0].meta.title,
+        "The Sample Book"
+    );
+}
+
+#[test]
+fn remove_cover_deletes_file_and_clears_meta() {
+    let tmp = TempDir::new().unwrap();
+    let src = copy_fixture("sample.epub", tmp.path());
+    let mut lib = Library::open(tmp.path().join("library")).unwrap();
+    let book = lib.import_files(&[src]).unwrap().remove(0);
+    assert!(book.meta.cover.is_some());
+    let cover_path = lib.book_dir(&book.id).join(book.meta.cover.unwrap());
+    assert!(cover_path.is_file());
+    let updated = lib.remove_cover(&book.id).unwrap();
+    assert!(updated.meta.cover.is_none());
+    assert!(!cover_path.exists());
+    let reread = lib.get_book(&book.id).unwrap().unwrap();
+    assert!(reread.meta.cover.is_none());
+}

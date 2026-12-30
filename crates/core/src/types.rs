@@ -226,6 +226,13 @@ pub struct CoverOption {
     pub preview: String,
 }
 
+/// Covers-only fetch result (used by the Change cover dialog).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CoverFetchOutcome {
+    pub covers: Vec<CoverOption>,
+    pub errors: Vec<SourceFailure>,
+}
+
 /// A metadata source that failed during a fetch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceFailure {
@@ -248,6 +255,8 @@ pub struct MetadataSources {
     pub google_books: bool,
     #[serde(default = "default_true")]
     pub open_library: bool,
+    #[serde(default = "default_true")]
+    pub internet_archive: bool,
 }
 
 fn default_true() -> bool {
@@ -259,6 +268,7 @@ impl Default for MetadataSources {
         Self {
             google_books: true,
             open_library: true,
+            internet_archive: true,
         }
     }
 }
@@ -306,6 +316,9 @@ pub struct AppSettings {
     /// Enabled metadata download sources.
     #[serde(default)]
     pub metadata_sources: MetadataSources,
+    /// Optional Google Books API key used to raise the anonymous daily quota.
+    #[serde(default)]
+    pub google_api_key: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -317,6 +330,7 @@ impl Default for AppSettings {
             auto_fetch_metadata: false,
             watch_folder: None,
             metadata_sources: MetadataSources::default(),
+            google_api_key: None,
         }
     }
 }

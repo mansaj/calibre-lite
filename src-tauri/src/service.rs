@@ -8,8 +8,8 @@ use calibre_lite_core::metadata_fetch::{self, FetchPolicy, HttpClient, UreqClien
 use calibre_lite_core::settings::{KeyringSecrets, SecretStore, SettingsStore};
 use calibre_lite_core::usb;
 use calibre_lite_core::{
-    AppSettings, Book, CoreError, FetchOutcome, KindleSettings, Library, MetaPatch,
-    MetadataSources, TrashEntry,
+    AppSettings, Book, CoreError, CoverFetchOutcome, FetchOutcome, KindleSettings, Library,
+    MetaPatch, MetadataSources, TrashEntry,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -545,6 +545,49 @@ impl Service {
         self.with_library(|lib| lib.update_meta(id, patch))
     }
 
+    /// Apply a local image file as the book's cover.
+    pub fn apply_cover_file(&self, id: &str, path: &str) -> Result<Book, CoreError> {
+        let file = PathBuf::from(path);
+        if !file.is_file() {
+            return Err(CoreError::not_found(&file));
+        }
+        let len = std::fs::metadata(&file)?.len();
+        if len > 20 * 1024 * 1024 {
+            return Err(CoreError::Metadata(
+                "cover image is larger than 20 MB".to_string(),
+            ));
+        }
+        let bytes = std::fs::read(&file)?;
+        self.with_library(|lib| lib.apply_cover(id, &bytes))
+    }
+
+    /// Remove the book's cover image.
+    pub fn remove_cover(&self, id: &str) -> Result<Book, CoreError> {
+        self.with_library(|lib| lib.remove_cover(id))
+    }
+
+    /// Fetch cover candidates only (used by the Change cover dialog).
+    pub fn fetch_covers(&self, id: &str) -> Result<CoverFetchOutcome, CoreError> {
+        let meta = self.with_library(|lib| {
+            lib.get_book(id)?
+                .map(|b| b.meta)
+                .ok_or_else(|| CoreError::InvalidLibrary(format!("no such book: {id}")))
+        })?;
+        let settings = self.settings()?;
+        let outcome = metadata_fetch::fetch_outcome_with_key(
+            &meta,
+            self.http.as_ref(),
+            &self.fetch_policy,
+            &self.fetch_throttle,
+            &settings.metadata_sources,
+            settings.google_api_key.as_deref(),
+        )?;
+        Ok(CoverFetchOutcome {
+            covers: outcome.covers,
+            errors: outcome.errors,
+        })
+    }
+
     /// Query every enabled metadata source, returning ranked/merged candidates,
     /// cover candidates and per-source failures (calibre-style download).
     pub fn fetch_metadata(&self, id: &str) -> Result<FetchOutcome, CoreError> {
@@ -553,13 +596,14 @@ impl Service {
                 .map(|b| b.meta)
                 .ok_or_else(|| CoreError::InvalidLibrary(format!("no such book: {id}")))
         })?;
-        let sources = self.settings()?.metadata_sources;
-        metadata_fetch::fetch_outcome(
+        let settings = self.settings()?;
+        metadata_fetch::fetch_outcome_with_key(
             &meta,
             self.http.as_ref(),
             &self.fetch_policy,
             &self.fetch_throttle,
-            &sources,
+            &settings.metadata_sources,
+            settings.google_api_key.as_deref(),
         )
     }
 
@@ -567,6 +611,13 @@ impl Service {
     pub fn set_metadata_sources(&self, sources: MetadataSources) -> Result<(), CoreError> {
         let mut settings = self.settings()?;
         settings.metadata_sources = sources;
+        self.save_settings(&settings)
+    }
+
+    /// Persist (or clear) the optional Google Books API key.
+    pub fn set_google_api_key(&self, key: Option<String>) -> Result<(), CoreError> {
+        let mut settings = self.settings()?;
+        settings.google_api_key = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
         self.save_settings(&settings)
     }
 

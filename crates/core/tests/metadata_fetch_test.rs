@@ -2,9 +2,9 @@
 
 use calibre_lite_core::metadata_fetch::{
     author_tokens, cleanup_title, collect_cover_options, fetch_candidates,
-    fetch_candidates_with_policy, fetch_outcome, google_books_url, google_query,
-    open_library_query, open_library_url, parse_google_books, parse_open_library, title_tokens,
-    FetchPolicy, HttpClient,
+    fetch_candidates_with_policy, fetch_outcome, fetch_outcome_with_key, google_books_url,
+    google_query, open_library_query, open_library_url, parse_google_books, parse_internet_archive,
+    parse_open_library, title_tokens, FetchPolicy, HttpClient,
 };
 use calibre_lite_core::{BookMeta, MetadataSources};
 use std::collections::HashMap;
@@ -149,7 +149,7 @@ fn title_and_author_tokens_match_calibre_rules() {
 fn queries_use_isbn_first_then_calibre_tokens() {
     let with_isbn = meta_with_isbn("978-3-16-148410-0");
     assert_eq!(google_query(&with_isbn), "isbn:9783161484100");
-    assert!(google_books_url(&with_isbn).contains("q=isbn%3A9783161484100"));
+    assert!(google_books_url(&with_isbn, None).contains("q=isbn%3A9783161484100"));
     assert!(open_library_url(&with_isbn).contains("q=isbn%3A9783161484100"));
 
     let plain = meta("The Sample Book: A Novel", "Author, Ada");
@@ -235,6 +235,7 @@ fn validation_drops_wrong_isbn_and_token_mismatches() {
         &MetadataSources {
             google_books: true,
             open_library: false,
+            internet_archive: false,
         },
     )
     .unwrap();
@@ -249,6 +250,7 @@ fn validation_drops_wrong_isbn_and_token_mismatches() {
         &MetadataSources {
             google_books: true,
             open_library: false,
+            internet_archive: false,
         },
     )
     .unwrap();
@@ -257,7 +259,7 @@ fn validation_drops_wrong_isbn_and_token_mismatches() {
 
 #[test]
 fn merging_combines_sources_with_calibre_field_rules() {
-    let google_url = google_books_url(&meta_with_isbn("9783161484100"));
+    let google_url = google_books_url(&meta_with_isbn("9783161484100"), None);
     let ol_url = open_library_url(&meta_with_isbn("9783161484100"));
     let http = ScriptedHttp::new(Ok(String::new()), vec![])
         .with_get(&google_url, Ok(GOOGLE_JSON.to_string()))
@@ -312,7 +314,7 @@ fn merging_combines_sources_with_calibre_field_rules() {
 
 #[test]
 fn per_source_errors_do_not_hide_the_other_source() {
-    let google_url = google_books_url(&meta_with_isbn("9783161484100"));
+    let google_url = google_books_url(&meta_with_isbn("9783161484100"), None);
     let http = ScriptedHttp::new(Err("RATE_LIMITED:429:0".to_string()), vec![])
         .with_get(&google_url, Ok(GOOGLE_JSON.to_string()));
     let out = fetch_outcome(
@@ -320,7 +322,11 @@ fn per_source_errors_do_not_hide_the_other_source() {
         &http,
         &fast_policy(0),
         &throttle(),
-        &MetadataSources::default(),
+        &MetadataSources {
+            google_books: true,
+            open_library: true,
+            internet_archive: false,
+        },
     )
     .unwrap();
     assert_eq!(out.candidates.len(), 1);
@@ -340,6 +346,7 @@ fn both_sources_disabled_is_a_clear_error() {
         &MetadataSources {
             google_books: false,
             open_library: false,
+            internet_archive: false,
         },
     )
     .unwrap_err()
@@ -387,7 +394,7 @@ fn cover_options_are_validated_previewed_and_ranked_by_area() {
 
 #[test]
 fn rate_limited_source_is_retried_then_succeeds() {
-    let google_url = google_books_url(&meta_with_isbn("9783161484100"));
+    let google_url = google_books_url(&meta_with_isbn("9783161484100"), None);
     let ol_url = open_library_url(&meta_with_isbn("9783161484100"));
     let http = ScriptedHttp::new(Ok(String::new()), vec![])
         .with_get(&ol_url, Ok(OL_JSON.to_string()))
@@ -403,7 +410,7 @@ fn rate_limited_source_is_retried_then_succeeds() {
     assert!(!out.candidates.is_empty());
     assert_eq!(out.errors.len(), 1);
     assert_eq!(out.errors[0].source, "Google Books");
-    assert!(out.errors[0].message.contains("rate limiting"));
+    assert!(out.errors[0].message.contains("Google Books quota"));
 }
 
 #[test]
@@ -430,8 +437,122 @@ fn wrapper_returns_merged_candidates_and_keeps_distinct_books_separate() {
         &MetadataSources {
             google_books: false,
             open_library: true,
+            internet_archive: false,
         },
     )
     .unwrap();
     assert_eq!(out.candidates.len(), 2);
+}
+
+const IA_JSON: &str = r#"{"response": {"numFound": 1, "docs": [
+  {"identifier": "dune0000fran", "title": "Dune", "creator": ["Frank Herbert"],
+   "publisher": ["Chilton Book Company"], "date": "1965-01-01T00:00:00Z",
+   "language": ["eng"], "subject": ["Science Fiction", "BIOGRAPHY & AUTOBIOGRAPHY / Science & Technology", "science fiction"],
+   "isbn": ["9780441172719", "0441172717"],
+   "description": "<p>Set on the desert planet Arrakis.</p>"}
+]}}"#;
+
+#[test]
+fn internet_archive_parse_query_and_cover() {
+    let meta = meta("Dune", "Herbert, Frank");
+    assert_eq!(
+        calibre_lite_core::metadata_fetch::internet_archive_query(&meta),
+        "title:(Dune) AND creator:(Frank AND Herbert)"
+    );
+    assert!(calibre_lite_core::metadata_fetch::internet_archive_url(&meta).contains("output=json"));
+    let parsed = parse_internet_archive(IA_JSON);
+    assert_eq!(parsed.len(), 1);
+    let r = &parsed[0];
+    assert_eq!(r.source_label, "Internet Archive");
+    assert_eq!(r.title, "Dune");
+    assert_eq!(r.author, "Frank Herbert");
+    assert_eq!(r.publisher.as_deref(), Some("Chilton Book Company"));
+    assert_eq!(r.pubdate.as_deref(), Some("1965-01-01"));
+    assert_eq!(r.year, Some(1965));
+    assert_eq!(r.language.as_deref(), Some("en"));
+    assert_eq!(r.tags, vec!["Science Fiction", "Science & Technology"]);
+    assert_eq!(
+        r.comments.as_deref(),
+        Some("Set on the desert planet Arrakis.")
+    );
+    assert_eq!(r.isbn.as_deref(), Some("9780441172719"));
+    assert_eq!(
+        r.identifiers.get("internetarchive").map(String::as_str),
+        Some("dune0000fran")
+    );
+    assert_eq!(
+        r.cover_url.as_deref(),
+        Some("https://archive.org/services/img/dune0000fran")
+    );
+    assert!(r.has_cover && r.has_summary);
+}
+
+#[test]
+fn clean_subjects_splits_caps_and_dedupes() {
+    let cleaned = calibre_lite_core::util::clean_subjects(&[
+        "Fiction".into(),
+        "fiction".into(),
+        "COMPUTERS / Information Theory".into(),
+        "a very long subject heading that should definitely be dropped because it exceeds forty chars".into(),
+    ]);
+    assert_eq!(cleaned, vec!["Fiction", "Information Theory"]);
+}
+
+#[test]
+fn google_url_appends_api_key_and_quota_fails_fast() {
+    let meta = meta_with_isbn("9783161484100");
+    let url = google_books_url(&meta, Some("abc 123"));
+    assert!(url.ends_with("&key=abc%20123"));
+    let fast = ScriptedHttp::new(Err("RATE_LIMITED:429:".to_string()), vec![]);
+    let out = fetch_outcome_with_key(
+        &meta,
+        &fast,
+        &fast_policy(3),
+        &throttle(),
+        &MetadataSources {
+            google_books: true,
+            open_library: false,
+            internet_archive: false,
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(fast.calls(), 1, "Google quota 429 must not sleep-retry");
+    assert_eq!(out.errors.len(), 1);
+    assert!(out.errors[0].message.contains("Google Books quota"));
+    assert!(out.errors[0].message.contains("API key"));
+}
+
+#[test]
+fn internet_archive_can_be_disabled() {
+    let meta = meta("Dune", "Frank Herbert");
+    let ia_url = calibre_lite_core::metadata_fetch::internet_archive_url(&meta);
+    let http =
+        ScriptedHttp::new(Ok(String::new()), vec![]).with_get(&ia_url, Ok(IA_JSON.to_string()));
+    let out = fetch_outcome(
+        &meta,
+        &http,
+        &fast_policy(0),
+        &throttle(),
+        &MetadataSources {
+            google_books: false,
+            open_library: false,
+            internet_archive: false,
+        },
+    );
+    assert!(out.is_err());
+    let out = fetch_outcome(
+        &meta,
+        &http,
+        &fast_policy(0),
+        &throttle(),
+        &MetadataSources {
+            google_books: false,
+            open_library: false,
+            internet_archive: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(out.candidates.len(), 1);
+    assert_eq!(out.candidates[0].sources, vec!["Internet Archive"]);
 }

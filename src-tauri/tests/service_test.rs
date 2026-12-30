@@ -948,6 +948,7 @@ fn metadata_sources_can_be_disabled_and_persisted() {
     let sources = calibre_lite_core::MetadataSources {
         google_books: false,
         open_library: true,
+        internet_archive: false,
     };
     h.service.set_metadata_sources(sources.clone()).unwrap();
     assert_eq!(h.service.get_settings().unwrap().metadata_sources, sources);
@@ -956,8 +957,84 @@ fn metadata_sources_can_be_disabled_and_persisted() {
     let none = calibre_lite_core::MetadataSources {
         google_books: false,
         open_library: false,
+        internet_archive: false,
     };
     h.service.set_metadata_sources(none).unwrap();
     let err = h.service.fetch_metadata(&id).unwrap_err().to_string();
     assert!(err.contains("enable a metadata source"));
+}
+
+#[test]
+fn google_api_key_is_persisted_and_trimmed() {
+    let h = harness();
+    h.service
+        .set_google_api_key(Some("  key-123  ".to_string()))
+        .unwrap();
+    assert_eq!(
+        h.service.get_settings().unwrap().google_api_key.as_deref(),
+        Some("key-123")
+    );
+    h.service
+        .set_google_api_key(Some("   ".to_string()))
+        .unwrap();
+    assert!(h.service.get_settings().unwrap().google_api_key.is_none());
+}
+
+#[test]
+fn apply_cover_file_and_remove_cover() {
+    let h = harness_with_http(Box::new(MockHttp {
+        ol: OL_COVER_JSON,
+        bytes: None,
+    }));
+    let library = h.tmp.path().join("library");
+    h.service.set_library(library.to_str().unwrap()).unwrap();
+    let books = h
+        .service
+        .import_files(&[fixture("sample.epub")])
+        .unwrap()
+        .books;
+    let id = books[0].id.clone();
+    let img = h.tmp.path().join("my-cover.gif");
+    std::fs::write(&img, b"GIF89a\x01\x00\x01\x00\x00\x00\x00\x00").unwrap();
+    let updated = h
+        .service
+        .apply_cover_file(&id, img.to_str().unwrap())
+        .unwrap();
+    assert_eq!(updated.meta.cover.as_deref(), Some("cover.gif"));
+    assert!(PathBuf::from(library.to_str().unwrap())
+        .join(&id)
+        .join("cover.gif")
+        .is_file());
+
+    let removed = h.service.remove_cover(&id).unwrap();
+    assert!(removed.meta.cover.is_none());
+    assert!(!PathBuf::from(library.to_str().unwrap())
+        .join(&id)
+        .join("cover.gif")
+        .exists());
+
+    let missing = h.tmp.path().join("nope.jpg");
+    let err = h
+        .service
+        .apply_cover_file(&id, missing.to_str().unwrap())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("nope.jpg") || err.to_lowercase().contains("not found"));
+}
+
+#[test]
+fn fetch_covers_returns_outcome_for_the_cover_dialog() {
+    let h = harness_with_http(Box::new(MockHttp {
+        ol: OL_COVER_JSON,
+        bytes: None,
+    }));
+    let library = h.tmp.path().join("library");
+    h.service.set_library(library.to_str().unwrap()).unwrap();
+    let books = h
+        .service
+        .import_files(&[fixture("sample.epub")])
+        .unwrap()
+        .books;
+    let outcome = h.service.fetch_covers(&books[0].id).unwrap();
+    assert!(outcome.errors.is_empty());
 }

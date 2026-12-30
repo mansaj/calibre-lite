@@ -286,6 +286,29 @@ pub fn file_stem(filename: &str) -> String {
     }
 }
 
+/// Turn library subject headings (Open Library/IA) into clean tag chips:
+/// keep the trailing BISAC segment, drop long headings, dedupe case-insensitively.
+pub fn clean_subjects(items: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for raw in items {
+        let segment = raw.rsplit_once(" / ").map(|(_, tail)| tail).unwrap_or(raw);
+        let cleaned: String = segment.split_whitespace().collect::<Vec<_>>().join(" ");
+        let cleaned = cleaned.trim_matches(|c| c == '/' || c == ',' || c == ';' || c == ' ');
+        if cleaned.is_empty() || cleaned.chars().count() > 40 {
+            continue;
+        }
+        let key = cleaned.to_lowercase();
+        if seen.insert(key) {
+            out.push(cleaned.to_string());
+        }
+        if out.len() >= 15 {
+            break;
+        }
+    }
+    out
+}
+
 /// Strip HTML tags and decode the common entities descriptions come wrapped in.
 pub fn strip_html(input: &str) -> String {
     let decoded = input

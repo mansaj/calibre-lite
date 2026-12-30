@@ -601,6 +601,29 @@ impl Library {
         Ok(book)
     }
 
+    /// Remove the book's cover image, clearing `meta.cover` and persisting.
+    pub fn remove_cover(&mut self, id: &str) -> Result<Book> {
+        if !util::is_safe_component(id) {
+            return Err(CoreError::InvalidLibrary("unsafe book id".to_string()));
+        }
+        let mut book = self
+            .index
+            .get_book(id)?
+            .ok_or_else(|| CoreError::InvalidLibrary(format!("no such book: {id}")))?;
+        let dir = self.root.join(&book.id);
+        if let Some(cover) = book.meta.cover.take() {
+            if util::is_safe_component(&cover) {
+                let path = dir.join(&cover);
+                if path.is_file() {
+                    fs::remove_file(path)?;
+                }
+            }
+        }
+        write_sidecar(&dir, &book.meta, &book.added_at)?;
+        self.index.upsert_book(&book)?;
+        Ok(book)
+    }
+
     /// Group entries that are very likely the same book: identical file bytes, or the
     /// same normalized title with equal or unknown authors.
     pub fn find_duplicates(&self) -> Result<Vec<DuplicateGroup>> {
