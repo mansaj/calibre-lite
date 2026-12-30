@@ -19,7 +19,7 @@ describe("BulkEditDialog", () => {
     await fireEvent.input(screen.getByLabelText("New tag"), { target: { value: "sci-fi" } });
     await fireEvent.change(screen.getByLabelText("Series action"), { target: { value: "clear" } });
     await fireEvent.click(screen.getByText("Save"));
-    await waitFor(() => expect(onsave).toHaveBeenCalledWith({ tag: "sci-fi", series: null }));
+    await waitFor(() => expect(onsave).toHaveBeenCalledWith({ tags: ["sci-fi"], series: null }));
   });
 
   it("treats Set with an empty value as Clear", async () => {
@@ -27,7 +27,7 @@ describe("BulkEditDialog", () => {
     render(BulkEditDialog, { props: { count: 1, onsave, onclose: vi.fn() } });
     await fireEvent.change(screen.getByLabelText("Tag action"), { target: { value: "set" } });
     await fireEvent.click(screen.getByText("Save"));
-    await waitFor(() => expect(onsave).toHaveBeenCalledWith({ tag: null }));
+    await waitFor(() => expect(onsave).toHaveBeenCalledWith({ tags: [] }));
   });
 
   it("shows the API error and stays open", async () => {

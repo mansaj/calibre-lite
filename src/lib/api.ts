@@ -36,11 +36,8 @@ export const updateBooks = (ids: string[], patch: MetaPatch) =>
   invoke<Book[]>("update_books", { ids, patch });
 export const fetchMetadata = (id: string) =>
   invoke<Candidate[]>("fetch_metadata", { id });
-export const applyCandidate = (
-  id: string,
-  candidate: Candidate,
-  replaceCover: boolean,
-) => invoke<ApplyOutcome>("apply_candidate", { id, candidate, replaceCover });
+export const applyCoverUrl = (id: string, url: string) =>
+  invoke<ApplyOutcome>("apply_cover_url", { id, url });
 export const getSettings = () => invoke<AppSettingsView>("get_settings");
 export const setAutoFetchMetadata = (enabled: boolean) =>
   invoke<void>("set_auto_fetch_metadata", { enabled });

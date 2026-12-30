@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { MetaPatch } from "../filter";
+  import Dialog from "./Dialog.svelte";
 
   let {
     count,
@@ -42,49 +43,48 @@
       patch.series = field(seriesMode, seriesValue) ?? null;
     }
     if (tagMode !== "keep") {
-      patch.tag = field(tagMode, tagValue) ?? null;
+      const value = field(tagMode, tagValue) ?? null;
+      patch.tags = value === null ? [] : [value];
     }
     saving = true;
     try {
       await onsave(patch);
     } catch (e) {
-      error = String(e);
+      error = e instanceof Error ? e.message : String(e);
     } finally {
       saving = false;
     }
   }
 </script>
 
-<div class="overlay" role="dialog" aria-label="Edit selected books">
-  <div class="sheet">
-    <h2>Edit {count} book{count === 1 ? "" : "s"}</h2>
-    <p class="hint">Title and author are edited one book at a time.</p>
-    <label>
-      Series
-      <select bind:value={seriesMode} aria-label="Series action">
-        <option value="keep">Keep</option>
-        <option value="set">Set to…</option>
-        <option value="clear">Clear</option>
-      </select>
-    </label>
-    {#if seriesMode === "set"}
-      <label>New series <input bind:value={seriesValue} /></label>
-    {/if}
-    <label>
-      Tag
-      <select bind:value={tagMode} aria-label="Tag action">
-        <option value="keep">Keep</option>
-        <option value="set">Set to…</option>
-        <option value="clear">Clear</option>
-      </select>
-    </label>
-    {#if tagMode === "set"}
-      <label>New tag <input bind:value={tagValue} /></label>
-    {/if}
-    {#if error}<p class="error" role="alert">{error}</p>{/if}
-    <div class="actions">
-      <button onclick={onclose}>Cancel</button>
-      <button class="primary" disabled={!dirty || saving} onclick={save}>Save</button>
-    </div>
-  </div>
-</div>
+<Dialog title={`Edit ${count} book${count === 1 ? "" : "s"}`} onclose={onclose}>
+  <p class="hint">Title and author are edited one book at a time.</p>
+  <label class="field">
+    <span class="field-label">Series</span>
+    <select bind:value={seriesMode} aria-label="Series action">
+      <option value="keep">Keep</option>
+      <option value="set">Set to…</option>
+      <option value="clear">Clear</option>
+    </select>
+  </label>
+  {#if seriesMode === "set"}
+    <label class="field"><span class="field-label">New series</span><input bind:value={seriesValue} aria-label="New series" /></label>
+  {/if}
+  <label class="field">
+    <span class="field-label">Tags</span>
+    <select bind:value={tagMode} aria-label="Tag action">
+      <option value="keep">Keep</option>
+      <option value="set">Set to…</option>
+      <option value="clear">Clear</option>
+    </select>
+  </label>
+  {#if tagMode === "set"}
+    <label class="field"><span class="field-label">New tag</span><input bind:value={tagValue} aria-label="New tag" /></label>
+  {/if}
+  {#if error}<p class="error" role="alert">{error}</p>{/if}
+
+  {#snippet footer()}
+    <button onclick={onclose}>Cancel</button>
+    <button class="primary" disabled={!dirty || saving} onclick={save}>Save</button>
+  {/snippet}
+</Dialog>

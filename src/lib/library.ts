@@ -1,5 +1,5 @@
 // Pure helpers for library view state: sort, facets, combined filter/search.
-import { normalize, preferredFormat, type Book } from "./filter";
+import { bookTags, normalize, preferredFormat, type Book } from "./filter";
 
 export type SortKey = "title" | "author" | "added" | "series";
 export type SortDir = "asc" | "desc";
@@ -51,8 +51,7 @@ export function availableFacets(books: Book[]): { formats: string[]; tags: strin
     for (const f of book.formats) {
       fmts.add(f.ext);
     }
-    const tag = (book.meta.tag ?? "").trim();
-    if (tag) {
+    for (const tag of bookTags(book)) {
       tags.add(tag);
     }
   }
@@ -85,8 +84,8 @@ export function applyView(books: Book[], view: ViewOptions): Book[] {
       return false;
     }
     if (view.tags.length > 0) {
-      const tag = (book.meta.tag ?? "").trim();
-      if (!view.tags.includes(tag)) {
+      const tags = bookTags(book);
+      if (!tags.some((t) => view.tags.includes(t))) {
         return false;
       }
     }

@@ -18,7 +18,7 @@ vi.mock("./lib/api", () => ({
   updateBook: vi.fn(),
   deleteBooks: vi.fn(),
   updateBooks: vi.fn(),
-  applyCandidate: vi.fn(),
+  applyCoverUrl: vi.fn(),
   getSettings: vi.fn(),
   setAutoFetchMetadata: vi.fn(),
   setWatchFolder: vi.fn(),
@@ -76,6 +76,7 @@ beforeEach(() => {
     auto_fetch_metadata: false,
     watch_folder: null,
   });
+  vi.mocked(api.getKindleSettings).mockResolvedValue(emptySettings);
 });
 
 describe("App", () => {
@@ -135,9 +136,9 @@ describe("App", () => {
 
     render(App);
     await waitFor(() => expect(screen.getByTestId("book-card")).toBeTruthy());
-    await fireEvent.click(screen.getByText("Send to Kindle"));
+    await fireEvent.click(screen.getByLabelText("Send The Sample Book to Kindle"));
 
-    await waitFor(() => expect(screen.getByText("Send to Kindle settings")).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("dialog", { name: "Settings" })).toBeTruthy());
     expect(api.sendToKindle).not.toHaveBeenCalled();
   });
 
@@ -152,8 +153,8 @@ describe("App", () => {
 
     render(App);
     await waitFor(() => expect(screen.getByTestId("book-card")).toBeTruthy());
-    await fireEvent.click(screen.getByText("Send to Kindle"));
-    await waitFor(() => expect(screen.getByText("Send to Kindle settings")).toBeTruthy());
+    await fireEvent.click(screen.getByLabelText("Send The Sample Book to Kindle"));
+    await waitFor(() => expect(screen.getByRole("dialog", { name: "Settings" })).toBeTruthy());
 
     await fireEvent.input(screen.getByPlaceholderText("you@kindle.com"), {
       target: { value: "reader@kindle.com" },
@@ -167,7 +168,7 @@ describe("App", () => {
     const password = document.querySelector('input[type="password"]') as HTMLInputElement;
     await fireEvent.input(password, { target: { value: "app-password" } });
 
-    await fireEvent.click(screen.getByText("Save"));
+    await fireEvent.click(screen.getByText("Save Kindle settings"));
     await waitFor(() => expect(api.sendToKindle).toHaveBeenCalledWith("book-1", "epub"));
     expect(api.saveKindleSettings).toHaveBeenCalledWith(
       {
@@ -189,7 +190,7 @@ describe("App", () => {
 
     render(App);
     await waitFor(() => expect(screen.getByTestId("book-card")).toBeTruthy());
-    await fireEvent.click(screen.getByText("Send to Kindle"));
+    await fireEvent.click(screen.getByLabelText("Send The Sample Book to Kindle"));
     await waitFor(() => expect(api.sendToKindle).toHaveBeenCalledWith("book-1", "epub"));
   });
 
@@ -201,7 +202,7 @@ describe("App", () => {
 
     render(App);
     await waitFor(() => expect(screen.getByTestId("book-card")).toBeTruthy());
-    await fireEvent.click(screen.getByText("Send to Kindle"));
+    await fireEvent.click(screen.getByLabelText("Send The Sample Book to Kindle"));
     await waitFor(() =>
       expect(screen.getByText(/Send failed: SMTP authentication failed/)).toBeTruthy(),
     );
@@ -258,7 +259,7 @@ describe("App import and send gates", () => {
 
     render(App);
     await waitFor(() => expect(screen.getByTestId("book-card")).toBeTruthy());
-    await fireEvent.click(screen.getByText("Send to Kindle"));
+    await fireEvent.click(screen.getByLabelText("Send The Sample Book to Kindle"));
     await waitFor(() =>
       expect(
         screen.getByText("Kindle accepts EPUB, PDF, DOCX and TXT files; .mobi is not supported"),
@@ -297,7 +298,7 @@ describe("Library essentials", () => {
   };
   const other: Book = {
     id: "book-2",
-    meta: { title: "A Mind at Play", author: "Jimmy Soni", tag: "sci-fi" },
+    meta: { title: "A Mind at Play", author: "Jimmy Soni", tags: ["sci-fi"] },
     formats: [{ ext: "pdf", filename: "mind.pdf", bytes: 5 * 1024 * 1024 }],
     added_at: "2026-12-28T00:00:00Z",
   };
@@ -324,7 +325,7 @@ describe("Library essentials", () => {
 
     await fireEvent.click(cardByTitle("The Sample Book"));
     expect(screen.getByTestId("selected-count").textContent).toBe("1 selected");
-    expect(screen.getByTestId("book-details")).toBeTruthy();
+    expect(screen.getByTestId("details-drawer")).toBeTruthy();
     expect(screen.getByTestId("file-path").textContent).toBe(
       "/home/reader/books/book-1/sample.epub",
     );
@@ -333,8 +334,8 @@ describe("Library essentials", () => {
 
     await fireEvent.click(cardByTitle("A Mind at Play"), { ctrlKey: true });
     expect(screen.getByTestId("selected-count").textContent).toBe("2 selected");
-    expect(screen.queryByTestId("book-details")).toBeNull();
-    expect(screen.queryByTestId("details-hint")).toBeNull();
+    expect(screen.queryByTestId("details-drawer")).toBeNull();
+    expect(screen.queryByTestId("details-drawer")).toBeNull();
     const sends = screen
       .getAllByText("Send to Kindle")
       .filter((el) => el.tagName === "BUTTON") as HTMLButtonElement[];
@@ -342,7 +343,7 @@ describe("Library essentials", () => {
 
     await fireEvent.click(cardByTitle("A Mind at Play"), { ctrlKey: true });
     expect(screen.getByTestId("selected-count").textContent).toBe("1 selected");
-    expect(screen.getByTestId("book-details")).toBeTruthy();
+    expect(screen.getByTestId("details-drawer")).toBeTruthy();
     const enabledSends = (screen.getAllByText("Send to Kindle") as HTMLButtonElement[]).filter(
       (b) => !b.disabled,
     );
@@ -356,13 +357,13 @@ describe("Library essentials", () => {
     });
     await waitFor(() => expect(screen.getAllByTestId("book-card")).toHaveLength(1));
 
-    const toolbar = screen.getByTestId("selection-toolbar");
+    const toolbar = screen.getByTestId("context-bar");
     await fireEvent.click(within(toolbar).getByText("Select all"));
     expect(screen.getByTestId("selected-count").textContent).toBe("1 selected");
 
     await fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => expect(screen.queryByTestId("selected-count")).toBeNull());
-    expect(screen.getByTestId("details-hint")).toBeTruthy();
+    expect(screen.queryByTestId("details-drawer")).toBeNull();
   });
 
   it("removes selected books after confirming", async () => {
@@ -370,10 +371,10 @@ describe("Library essentials", () => {
     vi.mocked(api.deleteBooks).mockResolvedValue([other]);
 
     await fireEvent.click(cardByTitle("The Sample Book"));
-    const toolbar = screen.getByTestId("selection-toolbar");
+    const toolbar = screen.getByTestId("context-bar");
     await fireEvent.click(within(toolbar).getByText("Remove"));
 
-    const dialog = screen.getByRole("dialog", { name: "Remove books" });
+    const dialog = screen.getByRole("dialog", { name: "Remove 1 book?" });
     expect(within(dialog).getByText("Remove 1 book?")).toBeTruthy();
     await fireEvent.click(within(dialog).getByText("Remove"));
 
@@ -390,9 +391,9 @@ describe("Library essentials", () => {
     vi.mocked(api.deleteBooks).mockRejectedValue("no such book: book-1");
 
     await fireEvent.click(cardByTitle("The Sample Book"));
-    const toolbar = screen.getByTestId("selection-toolbar");
+    const toolbar = screen.getByTestId("context-bar");
     await fireEvent.click(within(toolbar).getByText("Remove"));
-    const dialog = screen.getByRole("dialog", { name: "Remove books" });
+    const dialog = screen.getByRole("dialog", { name: "Remove 1 book?" });
     await fireEvent.click(within(dialog).getByText("Remove"));
 
     await waitFor(() => expect(screen.getByText(/Remove failed: no such book/)).toBeTruthy());
@@ -402,15 +403,15 @@ describe("Library essentials", () => {
 
   it("bulk edits the tag across the selection", async () => {
     await renderWith([twoFormat, other]);
-    const tagged = (b: Book): Book => ({ ...b, meta: { ...b.meta, tag: "sci-fi" } });
+    const tagged = (b: Book): Book => ({ ...b, meta: { ...b.meta, tags: ["sci-fi"] } });
     vi.mocked(api.updateBooks).mockResolvedValue([tagged(twoFormat), tagged(other)]);
 
     await fireEvent.click(cardByTitle("The Sample Book"));
     await fireEvent.click(cardByTitle("A Mind at Play"), { ctrlKey: true });
-    const toolbar = screen.getByTestId("selection-toolbar");
-    await fireEvent.click(within(toolbar).getByText("Edit"));
+    const toolbar = screen.getByTestId("context-bar");
+    await fireEvent.click(within(toolbar).getByText("Edit metadata"));
 
-    const dialog = screen.getByRole("dialog", { name: "Edit selected books" });
+    const dialog = screen.getByRole("dialog", { name: "Edit 2 books" });
     expect(within(dialog).getByText("Edit 2 books")).toBeTruthy();
     await fireEvent.change(within(dialog).getByLabelText("Tag action"), {
       target: { value: "set" },
@@ -421,14 +422,14 @@ describe("Library essentials", () => {
     await fireEvent.click(within(dialog).getByText("Save"));
 
     await waitFor(() =>
-      expect(api.updateBooks).toHaveBeenCalledWith(["book-1", "book-2"], { tag: "sci-fi" }),
+      expect(api.updateBooks).toHaveBeenCalledWith(["book-1", "book-2"], { tags: ["sci-fi"] }),
     );
     await waitFor(() => expect(screen.getByText(/Updated 2 books/)).toBeTruthy());
   });
 
   it("filters by format and tag chips and offers clearing empty results", async () => {
     await renderWith([twoFormat, other]);
-    const filterBar = screen.getByTestId("sort-filter");
+    const filterBar = screen.getByTestId("context-bar");
 
     await fireEvent.click(within(filterBar).getByText("EPUB"));
     await waitFor(() => expect(screen.getAllByTestId("book-card")).toHaveLength(1));
@@ -445,7 +446,7 @@ describe("Library essentials", () => {
 
   it("sorts the grid from the sort control", async () => {
     await renderWith([twoFormat, other]);
-    const filterBar = screen.getByTestId("sort-filter");
+    const filterBar = screen.getByTestId("context-bar");
     await fireEvent.change(within(filterBar).getByLabelText("Sort by"), {
       target: { value: "author" },
     });
@@ -584,44 +585,62 @@ describe("v0.3 features", () => {
     expect(api.importCalibre).not.toHaveBeenCalled();
   });
 
-  it("shows candidate covers and applies metadata with the replace-cover choice", async () => {
+  it("applies only the metadata fields and cover the user ticks", async () => {
     await renderWith([book]);
     const candidate = {
       title: "The Sample Book",
       author: "Ada Author",
       year: 1921,
       source: "openlibrary",
+      tags: ["Fiction"],
+      publisher: "Acme Press",
+      language: "en",
+      isbn: "9783161484100",
       cover_url: "https://covers.openlibrary.org/b/id/12345-L.jpg",
       cover_preview: "data:image/png;base64,AAAA",
     };
     vi.mocked(api.fetchMetadata).mockResolvedValue([candidate]);
-    const updated = { ...book, meta: { ...book.meta, title: "The Sample Book" } };
-    vi.mocked(api.applyCandidate).mockResolvedValue({
-      book: updated,
-      cover_applied: false,
+    const updated: Book = {
+      ...book,
+      meta: { ...book.meta, year: 1921, tags: ["Fiction"], language: "en", isbn: "9783161484100" },
+    };
+    vi.mocked(api.updateBook).mockResolvedValue(updated);
+    vi.mocked(api.applyCoverUrl).mockResolvedValue({
+      book: { ...updated, meta: { ...updated.meta, cover: "cover.jpg" } },
+      cover_applied: true,
       cover_error: null,
     });
 
-    await fireEvent.click(cardByTitle("The Sample Book"));
-    await fireEvent.click(
-      within(screen.getByTestId("book-details")).getByText("Fetch metadata"),
-    );
-    await waitFor(() => expect(screen.getByText("Use this")).toBeTruthy());
-    expect(screen.getByAltText("Cover for The Sample Book").getAttribute("src")).toBe(
-      "data:image/png;base64,AAAA",
-    );
-    const checkbox = screen.getByLabelText("Replace cover") as HTMLInputElement;
-    expect(checkbox.checked).toBe(true);
-    await fireEvent.click(checkbox);
+    await fireEvent.click(screen.getByLabelText("Fetch metadata for The Sample Book"));
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: "Fetch metadata" }));
+    await waitFor(() => expect(within(sheet).getByText("Acme Press")).toBeTruthy());
+    const publisherBox = within(sheet).getByLabelText("Use suggested Publisher") as HTMLInputElement;
+    expect(publisherBox.checked).toBe(true);
+    await fireEvent.click(publisherBox);
+    const tagsBox = within(sheet).getByLabelText("Use suggested Tags") as HTMLInputElement;
+    expect(tagsBox.checked).toBe(true);
+    const coverBox = within(sheet).getByLabelText("Replace cover") as HTMLInputElement;
+    expect(coverBox.checked).toBe(true);
+    expect(
+      (within(sheet).getByAltText("Suggested cover") as HTMLImageElement).getAttribute("src"),
+    ).toBe("data:image/png;base64,AAAA");
 
-    await fireEvent.click(screen.getByText("Use this"));
+    await fireEvent.click(within(sheet).getByRole("button", { name: /Apply selected/ }));
     await waitFor(() =>
-      expect(api.applyCandidate).toHaveBeenCalledWith(book.id, candidate, false),
+      expect(api.updateBook).toHaveBeenCalledWith(book.id, {
+        tags: ["Fiction"],
+        year: 1921,
+        language: "en",
+        isbn: "9783161484100",
+      }),
     );
-    await waitFor(() => expect(screen.getByText("Metadata updated.")).toBeTruthy());
+    await waitFor(() =>
+      expect(api.applyCoverUrl).toHaveBeenCalledWith(book.id, candidate.cover_url),
+    );
+    await waitFor(() => expect(screen.getByText("Metadata and cover updated.")).toBeTruthy());
   });
 
-  it("reports a skipped cover without losing the text update", async () => {
+  it("requires ticking an existing field and reports a skipped cover", async () => {
     await renderWith([book]);
     const candidate = {
       title: "Fresh Title",
@@ -631,20 +650,23 @@ describe("v0.3 features", () => {
       cover_url: "https://covers.openlibrary.org/b/id/1-L.jpg",
     };
     vi.mocked(api.fetchMetadata).mockResolvedValue([candidate]);
-    const updated = { ...book, meta: { ...book.meta, title: "Fresh Title" } };
-    vi.mocked(api.applyCandidate).mockResolvedValue({
+    const updated: Book = { ...book, meta: { ...book.meta, title: "Fresh Title" } };
+    vi.mocked(api.updateBook).mockResolvedValue(updated);
+    vi.mocked(api.applyCoverUrl).mockResolvedValue({
       book: updated,
       cover_applied: false,
       cover_error: "cover data is not a JPEG, PNG, GIF or WebP image",
     });
 
-    await fireEvent.click(cardByTitle("The Sample Book"));
-    await fireEvent.click(
-      within(screen.getByTestId("book-details")).getByText("Fetch metadata"),
-    );
-    await waitFor(() => expect(screen.getByText("Use this")).toBeTruthy());
-    expect(screen.queryByAltText("Cover for Fresh Title")).toBeNull();
-    await fireEvent.click(screen.getByText("Use this"));
+    await fireEvent.click(screen.getByLabelText("Fetch metadata for The Sample Book"));
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: "Fetch metadata" }));
+    const titleBox = (await waitFor(() =>
+      within(sheet).getByLabelText("Use suggested Title"),
+    )) as HTMLInputElement;
+    expect(titleBox.checked).toBe(false);
+    await fireEvent.click(titleBox);
+    await fireEvent.click(within(sheet).getByRole("button", { name: /Apply selected/ }));
+    await waitFor(() => expect(api.updateBook).toHaveBeenCalledWith(book.id, { title: "Fresh Title" }));
     await waitFor(() => expect(screen.getByText(/cover skipped/)).toBeTruthy());
     expect(screen.getAllByText("Fresh Title").length).toBeGreaterThan(0);
   });
@@ -655,7 +677,8 @@ describe("v0.3 features", () => {
     vi.mocked(dialog.pickDirectory).mockResolvedValue("/home/reader/inbox");
     vi.mocked(api.setWatchFolder).mockResolvedValue([book]);
 
-    await fireEvent.click(screen.getByText("Settings"));
+    await fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Settings" }));
     const sheet = await waitFor(() => screen.getByRole("dialog", { name: "Settings" }));
     const toggle = within(sheet).getByRole("switch");
     expect(toggle.getAttribute("aria-checked")).toBe("false");
@@ -682,7 +705,8 @@ describe("v0.3 features", () => {
     vi.mocked(api.mergeBooks).mockResolvedValue(book);
     vi.mocked(api.listBooks).mockResolvedValue([book]);
 
-    await fireEvent.click(screen.getByText("Find duplicates"));
+    await fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Find duplicates" }));
     const dupSheet = await waitFor(() =>
       screen.getByRole("dialog", { name: "Find duplicates" }),
     );
@@ -714,5 +738,105 @@ describe("v0.3 features", () => {
     await fireEvent.click(screen.getByText("Convert for Kindle (MOBI)"));
     await waitFor(() => expect(api.convertToKindle).toHaveBeenCalledWith(book.id));
     await waitFor(() => expect(screen.getByText(/Converted “The Sample Book” to MOBI/)).toBeTruthy());
+  });
+});
+
+describe("v0.4 studio", () => {
+  const bookOne: Book = {
+    id: "book-1",
+    meta: { title: "Book One", author: "Ada Author" },
+    formats: [{ ext: "epub", filename: "one.epub", bytes: 10 }],
+    added_at: "2026-12-29T00:00:00Z",
+  };
+  const bookTwo: Book = {
+    id: "book-2",
+    meta: { title: "Book Two", author: "Grace Writer" },
+    formats: [{ ext: "pdf", filename: "two.pdf", bytes: 20 }],
+    added_at: "2026-12-28T00:00:00Z",
+  };
+
+  function cardByTitle(title: string): HTMLElement {
+    const card = screen
+      .getAllByTestId("book-card")
+      .find((c) => (c.textContent ?? "").includes(title));
+    if (!card) {
+      throw new Error(`card not found: ${title}`);
+    }
+    return card as HTMLElement;
+  }
+
+  async function renderWith(list: Book[]) {
+    vi.mocked(api.getLibraryPath).mockResolvedValue("/home/reader/books");
+    vi.mocked(api.listBooks).mockResolvedValue(list);
+    render(App);
+    await waitFor(() => expect(screen.getAllByTestId("book-card")).toHaveLength(list.length));
+  }
+
+  it("handles keyboard shortcuts: /, ?, Ctrl+A, Ctrl+E, and Esc", async () => {
+    await renderWith([bookOne, bookTwo]);
+
+    await fireEvent.keyDown(window, { key: "/" });
+    expect(document.activeElement).toBe(screen.getByLabelText("Search title or author"));
+    (document.activeElement as HTMLElement).blur();
+
+    await fireEvent.keyDown(window, { key: "?" });
+    await waitFor(() =>
+      expect(screen.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeTruthy(),
+    );
+    await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await fireEvent.keyDown(window, { key: "a", ctrlKey: true });
+    await waitFor(() => expect(screen.getByTestId("selected-count").textContent).toBe("2 selected"));
+
+    await fireEvent.keyDown(window, { key: "e", ctrlKey: true });
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    await fireEvent.click(cardByTitle("Book One"));
+    await fireEvent.keyDown(window, { key: "e", ctrlKey: true });
+    await waitFor(() => expect(screen.getByRole("dialog", { name: "Edit metadata" })).toBeTruthy());
+    await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByTestId("selected-count").textContent).toBe("1 selected");
+  });
+
+  it("reviews suggestions book by book for a multi-book selection", async () => {
+    await renderWith([bookOne, bookTwo]);
+    const candidate = {
+      title: "Book One",
+      author: "Ada Author",
+      year: 1999,
+      source: "openlibrary",
+    };
+    vi.mocked(api.fetchMetadata).mockResolvedValueOnce([candidate]).mockResolvedValueOnce([]);
+    vi.mocked(api.updateBook).mockResolvedValue({
+      ...bookOne,
+      meta: { ...bookOne.meta, year: 1999 },
+    });
+
+    await fireEvent.click(cardByTitle("Book One"));
+    await fireEvent.click(cardByTitle("Book Two"), { ctrlKey: true });
+    await fireEvent.click(
+      within(screen.getByTestId("context-bar")).getByText("Fetch metadata"),
+    );
+
+    const first = await waitFor(() =>
+      screen.getByRole("dialog", { name: "Metadata review · 1 of 2" }),
+    );
+    await waitFor(() => expect(within(first).getByLabelText("Use suggested Year")).toBeTruthy());
+    await fireEvent.click(within(first).getByRole("button", { name: /Apply & next/ }));
+    await waitFor(() =>
+      expect(api.updateBook).toHaveBeenCalledWith("book-1", { year: 1999 }),
+    );
+
+    const second = await waitFor(() =>
+      screen.getByRole("dialog", { name: "Metadata review · 2 of 2" }),
+    );
+    await waitFor(() =>
+      expect(within(second).getByText(/No candidates found/)).toBeTruthy(),
+    );
+    await fireEvent.click(within(second).getByText("Skip"));
+    await waitFor(() => expect(screen.getByText("Applied to 1 book, skipped 1.")).toBeTruthy());
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

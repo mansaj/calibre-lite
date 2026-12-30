@@ -6,11 +6,11 @@ function book(
   id: string,
   title: string,
   author: string,
-  opts: { series?: string; tag?: string; added?: string; exts?: string[] } = {},
+  opts: { series?: string; tags?: string[]; added?: string; exts?: string[] } = {},
 ): Book {
   return {
     id,
-    meta: { title, author, series: opts.series ?? null, tag: opts.tag ?? null },
+    meta: { title, author, series: opts.series ?? null, tags: opts.tags ?? [] },
     formats: (opts.exts ?? ["epub"]).map((ext) => ({ ext, filename: `${id}.${ext}`, bytes: 1024 })),
     added_at: opts.added ?? "2026-01-01T00:00:00Z",
   };
@@ -18,18 +18,18 @@ function book(
 
 const b1 = book("b1", "The Sample Book", "Ada Author", {
   series: "Saga",
-  tag: "sci-fi",
+  tags: ["sci-fi"],
   added: "2026-01-02T00:00:00Z",
   exts: ["epub", "pdf"],
 });
 const b2 = book("b2", "A Mind at Play", "Jimmy Soni", {
-  tag: "sci-fi",
+  tags: ["sci-fi"],
   added: "2026-01-03T00:00:00Z",
   exts: ["pdf"],
 });
 const b3 = book("b3", "Zebra Tales", "bob writer", {
   series: "Saga",
-  tag: "fantasy",
+  tags: ["fantasy"],
   added: "2026-01-01T00:00:00Z",
   exts: ["mobi"],
 });

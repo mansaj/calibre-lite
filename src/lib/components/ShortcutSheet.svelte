@@ -1,0 +1,22 @@
+<script lang="ts">
+  import Dialog from "./Dialog.svelte";
+
+  let { onclose }: { onclose: () => void } = $props();
+  const shortcuts: [string, string][] = [
+    ["/", "Focus search"],
+    ["Esc", "Close dialog, then clear selection"],
+    ["⌘/Ctrl+A", "Select all visible books"],
+    ["⌘/Ctrl+E", "Edit metadata of the selected book"],
+    ["⌘/Ctrl+O", "Add books"],
+    ["?", "Show this shortcut list"],
+  ];
+</script>
+
+<Dialog title="Keyboard shortcuts" size="sm" onclose={onclose}>
+  <dl class="shortcut-list">
+    {#each shortcuts as [keys, description]}
+      <dt><kbd>{keys}</kbd></dt>
+      <dd>{description}</dd>
+    {/each}
+  </dl>
+</Dialog>

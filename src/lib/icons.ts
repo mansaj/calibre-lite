@@ -1,0 +1,48 @@
+// The Lucide icons this app uses, imported by name so they tree-shake.
+import {
+  AlertCircle,
+  ArrowUpDown,
+  BookOpen,
+  Check,
+  ChevronDown,
+  Download,
+  Filter,
+  FolderOpen,
+  Info,
+  Keyboard,
+  Library,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Send,
+  Settings,
+  Trash2,
+  Usb,
+  X,
+} from "lucide-svelte";
+
+export const ICONS = {
+  alert: AlertCircle,
+  sort: ArrowUpDown,
+  open: BookOpen,
+  check: Check,
+  chevron: ChevronDown,
+  fetch: Download,
+  filter: Filter,
+  folder: FolderOpen,
+  info: Info,
+  keyboard: Keyboard,
+  library: Library,
+  edit: Pencil,
+  plus: Plus,
+  refresh: RefreshCw,
+  search: Search,
+  send: Send,
+  settings: Settings,
+  trash: Trash2,
+  usb: Usb,
+  close: X,
+} as const;
+
+export type IconName = keyof typeof ICONS;

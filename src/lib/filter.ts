@@ -10,7 +10,12 @@ export interface BookMeta {
   title: string;
   author: string;
   series?: string | null;
-  tag?: string | null;
+  series_index?: number | null;
+  tags?: string[];
+  year?: number | null;
+  publisher?: string | null;
+  language?: string | null;
+  isbn?: string | null;
   cover?: string | null;
 }
 
@@ -26,6 +31,10 @@ export interface Candidate {
   author: string;
   year?: number | null;
   source: string;
+  tags?: string[];
+  publisher?: string | null;
+  language?: string | null;
+  isbn?: string | null;
   cover_url?: string | null;
   cover_preview?: string | null;
 }
@@ -74,7 +83,12 @@ export interface MetaPatch {
   title?: string;
   author?: string;
   series?: string | null;
-  tag?: string | null;
+  series_index?: number | null;
+  tags?: string[];
+  year?: number | null;
+  publisher?: string | null;
+  language?: string | null;
+  isbn?: string | null;
 }
 
 // Lower-case, accent-stripped text used for search comparison.
@@ -100,4 +114,9 @@ export function preferredFormat(book: Book): string | null {
     }
   }
   return book.formats[0]?.ext ?? null;
+}
+
+// Tags of a book as a list (missing = none).
+export function bookTags(book: Book): string[] {
+  return book.meta.tags ?? [];
 }

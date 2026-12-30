@@ -1,65 +1,70 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import * as api from "./lib/api";
-  import {
-    type Book,
-    type Candidate,
-    type DuplicateGroup,
-    type KindleSettings,
-    type KindleSettingsView,
-    type MetaPatch,
+  import type {
+    Book,
+    DuplicateGroup,
+    KindleSettings,
+    KindleSettingsView,
+    MetaPatch,
   } from "./lib/filter";
   import { applyView, availableFacets, type SortDir, type SortKey } from "./lib/library";
   import { pickDirectory, pickFiles } from "./lib/dialog";
   import { onFileDrop, onLibraryChanged } from "./lib/events";
-  import BookCard from "./lib/components/BookCard.svelte";
-  import SearchBar from "./lib/components/SearchBar.svelte";
+  import { pushToast } from "./lib/toast.svelte";
+  import AppBar from "./lib/components/AppBar.svelte";
+  import ContextBar from "./lib/components/ContextBar.svelte";
+  import BookGrid from "./lib/components/BookGrid.svelte";
+  import DetailsDrawer from "./lib/components/DetailsDrawer.svelte";
   import EmptyState from "./lib/components/EmptyState.svelte";
-  import EditDialog from "./lib/components/EditDialog.svelte";
-  import FetchDialog from "./lib/components/FetchDialog.svelte";
-  import KindleSettingsSheet from "./lib/components/KindleSettingsSheet.svelte";
+  import MetadataDialog from "./lib/components/MetadataDialog.svelte";
   import SettingsSheet from "./lib/components/SettingsSheet.svelte";
   import DuplicatesDialog from "./lib/components/DuplicatesDialog.svelte";
-  import SelectionToolbar from "./lib/components/SelectionToolbar.svelte";
-  import SortFilterBar from "./lib/components/SortFilterBar.svelte";
   import ConfirmRemoveDialog from "./lib/components/ConfirmRemoveDialog.svelte";
   import BulkEditDialog from "./lib/components/BulkEditDialog.svelte";
-  import BookDetails from "./lib/components/BookDetails.svelte";
   import CalibreImportDialog from "./lib/components/CalibreImportDialog.svelte";
+  import ShortcutSheet from "./lib/components/ShortcutSheet.svelte";
+  import ToastHost from "./lib/components/ToastHost.svelte";
+  import Icon from "./lib/components/Icon.svelte";
+  import type SearchBar from "./lib/components/SearchBar.svelte";
 
   const SENDABLE_FORMATS = ["epub", "pdf", "docx", "txt"];
+
+  interface MetaDialogState {
+    bookId: string;
+    mode: "edit" | "suggest";
+    queue?: { ids: string[]; index: number };
+  }
 
   let books = $state<Book[]>([]);
   let libraryPath = $state<string | null>(null);
   let query = $state("");
   let loading = $state(true);
-  let error = $state<string | null>(null);
-  let notice = $state<string | null>(null);
   let covers = $state<Record<string, string>>({});
-  let editing = $state<Book | null>(null);
-  let fetching = $state<Book | null>(null);
-  let candidates = $state<Candidate[]>([]);
-  let fetchLoading = $state(false);
-  let fetchError = $state<string | null>(null);
-  let settingsView = $state<KindleSettingsView | null>(null);
-  let showSettings = $state(false);
-  let showAppSettings = $state(false);
-  let showDuplicates = $state(false);
-  let duplicateGroups = $state<DuplicateGroup[]>([]);
-  let duplicateLoading = $state(false);
-  let duplicateError = $state<string | null>(null);
-  let sendingId = $state<string | null>(null);
-  let pendingSend = $state<{ book: Book; ext: string } | null>(null);
 
   let selected = $state<Set<string>>(new Set());
   let sortKey = $state<SortKey>("title");
   let sortDir = $state<SortDir>("asc");
   let selectedFormats = $state<string[]>([]);
   let selectedTags = $state<string[]>([]);
-  let bulkEditing = $state(false);
+
+  let metaDialog = $state<MetaDialogState | null>(null);
+  let queueStats = $state({ applied: 0, skipped: 0 });
+  let settingsTab = $state<"general" | "kindle" | null>(null);
+  let settingsView = $state<KindleSettingsView | null>(null);
+  let pendingSend = $state<{ book: Book; ext: string } | null>(null);
+  let sendingId = $state<string | null>(null);
+
+  let showDuplicates = $state(false);
+  let duplicateGroups = $state<DuplicateGroup[]>([]);
+  let duplicateLoading = $state(false);
+  let duplicateError = $state<string | null>(null);
   let removingIds = $state<string[] | null>(null);
+  let bulkEditing = $state(false);
   let calibreSource = $state<string | null>(null);
   let calibreDestination = $state("");
+  let shortcutsOpen = $state(false);
+  let searchbar = $state<SearchBar | undefined>();
 
   const facets = $derived(availableFacets(books));
   const visibleBooks = $derived(
@@ -72,6 +77,36 @@
     }),
   );
   const selectedBooks = $derived(books.filter((b) => selected.has(b.id)));
+  const drawerBook = $derived(selectedBooks.length === 1 ? selectedBooks[0] : null);
+  const metaBook = $derived.by(() => {
+    const d = metaDialog;
+    if (!d) {
+      return null;
+    }
+    return books.find((b) => b.id === d.bookId) ?? null;
+  });
+  const metaQueue = $derived(
+    metaDialog?.queue
+      ? { index: metaDialog.queue.index, total: metaDialog.queue.ids.length }
+      : null,
+  );
+  const dialogOpen = $derived(
+    metaDialog !== null ||
+      settingsTab !== null ||
+      showDuplicates ||
+      removingIds !== null ||
+      bulkEditing ||
+      calibreSource !== null ||
+      shortcutsOpen,
+  );
+
+  function notify(message: string) {
+    pushToast(message, "success");
+  }
+
+  function fail(message: string) {
+    pushToast(message, "error");
+  }
 
   onMount(() => {
     void load();
@@ -86,7 +121,7 @@
       if (Array.isArray(payload)) {
         replaceBooks(payload as Book[]);
         void loadCovers();
-        notice = "New books arrived from the watch folder.";
+        notify("New books arrived from the watch folder.");
       }
     }).then((u) => {
       unlistenWatch = u;
@@ -105,7 +140,6 @@
 
   async function load() {
     loading = true;
-    error = null;
     try {
       libraryPath = await api.getLibraryPath();
       if (libraryPath) {
@@ -114,7 +148,7 @@
         void loadCovers();
       }
     } catch (e) {
-      error = `Could not load the library: ${String(e)}`;
+      fail(`Could not load the library: ${String(e)}`);
     } finally {
       loading = false;
     }
@@ -136,7 +170,7 @@
             next[book.id] = url;
           }
         } catch {
-          // A missing cover is not worth an error banner; the placeholder stands in.
+          // A missing cover is not worth an error; the placeholder stands in.
         }
       }
     }
@@ -144,6 +178,21 @@
       Array.from({ length: Math.min(6, pending.length) }, () => worker()),
     );
     covers = next;
+  }
+
+  async function refreshCover(id: string) {
+    try {
+      const url = await api.coverDataUrl(id);
+      const next = { ...covers };
+      if (url) {
+        next[id] = url;
+      } else {
+        delete next[id];
+      }
+      covers = next;
+    } catch {
+      // Cover refresh failure is not fatal.
+    }
   }
 
   async function refreshBooks() {
@@ -156,8 +205,6 @@
   }
 
   async function startNewLibrary() {
-    error = null;
-    notice = null;
     try {
       const dir = await pickDirectory();
       if (!dir) {
@@ -167,7 +214,7 @@
       replaceBooks(await api.setLibrary(dir));
       await loadCovers();
     } catch (e) {
-      error = String(e);
+      fail(String(e));
     }
   }
 
@@ -182,7 +229,7 @@
     } else if (idx === 0) {
       parent = "/";
     } else if (/^[A-Za-z]:$/.test(trimmed)) {
-      parent = trimmed + sep; // drive root, e.g. C:\
+      parent = trimmed + sep; // drive root, e.g. C:\\
     } else {
       parent = trimmed;
     }
@@ -192,8 +239,6 @@
   }
 
   async function importFromCalibre() {
-    error = null;
-    notice = null;
     const source = await pickDirectory("Choose your calibre library folder");
     if (!source) {
       return;
@@ -223,7 +268,7 @@
     if (outcome.skipped > 0) {
       parts.push(`${outcome.skipped} skipped`);
     }
-    notice = `${parts.join(", ")}.`;
+    notify(`${parts.join(", ")}.`);
     calibreSource = null;
   }
 
@@ -236,8 +281,6 @@
   }
 
   async function importPaths(paths: string[]) {
-    error = null;
-    notice = null;
     if (paths.length === 0) {
       return;
     }
@@ -245,28 +288,24 @@
       const outcome = await api.importFiles(paths);
       replaceBooks(outcome.books);
       await loadCovers();
-      notice = importNotice("Imported", paths.length, outcome.auto_fetched);
+      notify(importNotice("Imported", paths.length, outcome.auto_fetched));
     } catch (e) {
       // A failed file can still leave earlier files imported; refresh then report.
       await refreshBooks();
-      error = String(e);
+      fail(String(e));
     }
   }
 
   async function importBooks() {
-    error = null;
-    notice = null;
     try {
       const paths = await pickFiles();
       await importPaths(paths);
     } catch (e) {
-      error = String(e);
+      fail(String(e));
     }
   }
 
   async function importFolder() {
-    error = null;
-    notice = null;
     try {
       const dir = await pickDirectory();
       if (!dir) {
@@ -275,14 +314,16 @@
       const outcome = await api.importFolder(dir);
       replaceBooks(outcome.books);
       await loadCovers();
-      notice = `Imported books from the folder.${
-        outcome.auto_fetched > 0
-          ? ` Filled in metadata for ${outcome.auto_fetched} book${outcome.auto_fetched === 1 ? "" : "s"}.`
-          : ""
-      }`;
+      notify(
+        `Imported books from the folder.${
+          outcome.auto_fetched > 0
+            ? ` Filled in metadata for ${outcome.auto_fetched} book${outcome.auto_fetched === 1 ? "" : "s"}.`
+            : ""
+        }`,
+      );
     } catch (e) {
       await refreshBooks();
-      error = String(e);
+      fail(String(e));
     }
   }
 
@@ -300,6 +341,16 @@
     }
   }
 
+  function toggleCheck(book: Book) {
+    const next = new Set(selected);
+    if (next.has(book.id)) {
+      next.delete(book.id);
+    } else {
+      next.add(book.id);
+    }
+    selected = next;
+  }
+
   function selectAllVisible() {
     selected = new Set(visibleBooks.map((b) => b.id));
   }
@@ -308,14 +359,59 @@
     selected = new Set();
   }
 
+  function isTyping(target: EventTarget | null): boolean {
+    const el = target as HTMLElement | null;
+    if (!el || !el.tagName) {
+      return false;
+    }
+    const tag = el.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+  }
+
   function onKeydown(event: KeyboardEvent) {
-    if (event.key !== "Escape") {
+    const mod = event.metaKey || event.ctrlKey;
+    if (event.key === "Escape") {
+      if (dialogOpen) {
+        return;
+      }
+      if (selected.size > 0) {
+        clearSelection();
+      }
       return;
     }
-    if (editing || fetching || showSettings || bulkEditing || removingIds) {
+    if (isTyping(event.target) || dialogOpen) {
       return;
     }
-    clearSelection();
+    if (event.key === "/") {
+      event.preventDefault();
+      searchbar?.focus();
+      return;
+    }
+    if (event.key === "?") {
+      event.preventDefault();
+      shortcutsOpen = true;
+      return;
+    }
+    if (mod && (event.key === "a" || event.key === "A")) {
+      if (libraryPath && visibleBooks.length > 0) {
+        event.preventDefault();
+        selectAllVisible();
+      }
+      return;
+    }
+    if (mod && (event.key === "e" || event.key === "E")) {
+      if (selectedBooks.length === 1) {
+        event.preventDefault();
+        openEdit(selectedBooks[0]);
+      }
+      return;
+    }
+    if (mod && (event.key === "o" || event.key === "O")) {
+      if (libraryPath) {
+        event.preventDefault();
+        void importBooks();
+      }
+    }
   }
 
   function clearFilters() {
@@ -336,13 +432,11 @@
     if (ids.length === 0) {
       return;
     }
-    error = null;
-    notice = null;
     try {
       replaceBooks(await api.deleteBooks(ids));
-      notice = `Removed ${ids.length} book${ids.length === 1 ? "" : "s"} to the library trash.`;
+      notify(`Removed ${ids.length} book${ids.length === 1 ? "" : "s"} to the library trash.`);
     } catch (e) {
-      error = `Remove failed: ${String(e)}`;
+      fail(`Remove failed: ${String(e)}`);
     }
   }
 
@@ -351,79 +445,148 @@
     const updated = await api.updateBooks(ids, patch);
     replaceBooks(updated);
     bulkEditing = false;
-    notice = `Updated ${ids.length} book${ids.length === 1 ? "" : "s"}.`;
+    notify(`Updated ${ids.length} book${ids.length === 1 ? "" : "s"}.`);
   }
 
   async function openBook(book: Book) {
-    error = null;
     try {
       await api.openBook(book.id);
     } catch (e) {
-      error = String(e);
+      fail(String(e));
+    }
+  }
+
+  function openEdit(book: Book) {
+    metaDialog = { bookId: book.id, mode: "edit" };
+  }
+
+  function openFetch(book: Book) {
+    queueStats = { applied: 0, skipped: 0 };
+    metaDialog = { bookId: book.id, mode: "suggest" };
+  }
+
+  function startContextEdit() {
+    if (selectedBooks.length === 1) {
+      openEdit(selectedBooks[0]);
+    } else if (selectedBooks.length > 1) {
+      bulkEditing = true;
+    }
+  }
+
+  function startContextFetch() {
+    if (selectedBooks.length === 1) {
+      openFetch(selectedBooks[0]);
+    } else if (selectedBooks.length > 1) {
+      queueStats = { applied: 0, skipped: 0 };
+      const ids = selectedBooks.map((b) => b.id);
+      metaDialog = { bookId: ids[0], mode: "suggest", queue: { ids, index: 0 } };
     }
   }
 
   async function saveEdit(patch: MetaPatch) {
-    if (!editing) {
+    const d = metaDialog;
+    if (!d) {
       return;
     }
-    const updated = await api.updateBook(editing.id, patch);
+    const updated = await api.updateBook(d.bookId, patch);
     replaceBooks(books.map((b) => (b.id === updated.id ? updated : b)));
-    editing = null;
+    metaDialog = null;
+    notify("Saved.");
   }
 
-  async function startFetch(book: Book) {
-    fetching = book;
-    candidates = [];
-    fetchError = null;
-    fetchLoading = true;
-    try {
-      candidates = await api.fetchMetadata(book.id);
-    } catch (e) {
-      fetchError = String(e);
-    } finally {
-      fetchLoading = false;
-    }
-  }
-
-  async function applyCandidate(candidate: Candidate, replaceCover: boolean) {
-    if (!fetching) {
+  function advanceQueue(appliedDelta: number, skippedDelta: number) {
+    const d = metaDialog;
+    const q = d?.queue;
+    if (!d || !q) {
       return;
     }
-    const id = fetching.id;
-    try {
-      const outcome = await api.applyCandidate(id, candidate, replaceCover);
-      replaceBooks(books.map((b) => (b.id === outcome.book.id ? outcome.book : b)));
-      try {
-        const url = await api.coverDataUrl(id);
-        if (url) {
-          covers = { ...covers, [id]: url };
-        } else {
-          const next = { ...covers };
-          delete next[id];
-          covers = next;
-        }
-      } catch {
-        // Cover refresh failure is not fatal.
-      }
-      if (outcome.cover_error) {
-        notice = `Metadata updated; cover skipped (${outcome.cover_error})`;
-      } else {
-        notice = outcome.cover_applied
-          ? "Metadata and cover updated."
-          : "Metadata updated.";
-      }
-      fetching = null;
-    } catch (e) {
-      fetchError = String(e);
+    queueStats = {
+      applied: queueStats.applied + appliedDelta,
+      skipped: queueStats.skipped + skippedDelta,
+    };
+    let next = q.index + 1;
+    const known = new Set(books.map((b) => b.id));
+    while (next < q.ids.length && !known.has(q.ids[next])) {
+      next++;
     }
+    if (next >= q.ids.length) {
+      notify(
+        `Applied to ${queueStats.applied} book${queueStats.applied === 1 ? "" : "s"}, skipped ${queueStats.skipped}.`,
+      );
+      metaDialog = null;
+      return;
+    }
+    metaDialog = { bookId: q.ids[next], mode: "suggest", queue: { ids: q.ids, index: next } };
+  }
+
+  function stopQueue() {
+    if (metaDialog?.queue) {
+      notify(
+        `Stopped review — applied to ${queueStats.applied} book${queueStats.applied === 1 ? "" : "s"}, skipped ${queueStats.skipped}.`,
+      );
+    }
+    metaDialog = null;
+  }
+
+  function closeMetaDialog() {
+    if (metaDialog?.queue) {
+      stopQueue();
+    } else {
+      metaDialog = null;
+    }
+  }
+
+  async function applyMetadata(patch: MetaPatch, coverUrl: string | null) {
+    const d = metaDialog;
+    if (!d) {
+      return;
+    }
+    const id = d.bookId;
+    const book = books.find((b) => b.id === id);
+    if (!book) {
+      fail("That book is no longer in the library.");
+      return;
+    }
+    let updated = book;
+    if (Object.keys(patch).length > 0) {
+      updated = await api.updateBook(id, patch);
+    }
+    let coverApplied = false;
+    let coverError: string | null = null;
+    if (coverUrl) {
+      const outcome = await api.applyCoverUrl(id, coverUrl);
+      updated = outcome.book;
+      coverApplied = outcome.cover_applied;
+      coverError = outcome.cover_error ?? null;
+    }
+    replaceBooks(books.map((b) => (b.id === updated.id ? updated : b)));
+    if (coverUrl && coverApplied) {
+      await refreshCover(id);
+    }
+    if (d.queue) {
+      if (coverError) {
+        fail(`Cover skipped for “${book.meta.title}” (${coverError})`);
+      }
+      advanceQueue(1, 0);
+      return;
+    }
+    if (coverError) {
+      fail(`Metadata updated; cover skipped (${coverError})`);
+    } else if (coverApplied) {
+      notify("Metadata and cover updated.");
+    } else {
+      notify("Metadata updated.");
+    }
+    metaDialog = null;
+  }
+
+  function skipQueue() {
+    advanceQueue(0, 1);
   }
 
   async function beginSend(book: Book, ext: string) {
-    error = null;
-    notice = null;
     if (!SENDABLE_FORMATS.includes(ext)) {
-      error = `Kindle accepts EPUB, PDF, DOCX and TXT files; .${ext} is not supported`;
+      fail(`Kindle accepts EPUB, PDF, DOCX and TXT files; .${ext} is not supported`);
       return;
     }
     try {
@@ -436,50 +599,45 @@
         view.settings.smtp_user.trim() !== "";
       if (!ready) {
         pendingSend = { book, ext };
-        showSettings = true;
+        settingsTab = "kindle";
         return;
       }
       await sendNow(book, ext);
     } catch (e) {
-      error = String(e);
+      fail(String(e));
     }
   }
 
   async function sendNow(book: Book, ext: string) {
     sendingId = book.id;
-    error = null;
     try {
       await api.sendToKindle(book.id, ext);
-      notice = `Sent “${book.meta.title}” to your Kindle.`;
+      notify(`Sent “${book.meta.title}” to your Kindle.`);
       pendingSend = null;
-      showSettings = false;
+      settingsTab = null;
     } catch (e) {
-      error = `Send failed: ${String(e)}`;
+      fail(`Send failed: ${String(e)}`);
     } finally {
       sendingId = null;
     }
   }
 
   async function sendUsb(book: Book, ext: string) {
-    error = null;
-    notice = null;
     try {
       const dest = await api.sendToKindleUsb(book.id, ext);
-      notice = `Copied “${book.meta.title}” to your Kindle (${dest}).`;
+      notify(`Copied “${book.meta.title}” to your Kindle (${dest}).`);
     } catch (e) {
-      error = `USB send failed: ${String(e)}`;
+      fail(`USB send failed: ${String(e)}`);
     }
   }
 
   async function convertKindle(book: Book) {
-    error = null;
-    notice = null;
     try {
       const updated = await api.convertToKindle(book.id);
       replaceBooks(books.map((b) => (b.id === updated.id ? updated : b)));
-      notice = `Converted “${book.meta.title}” to MOBI.`;
+      notify(`Converted “${book.meta.title}” to MOBI.`);
     } catch (e) {
-      error = `Conversion failed: ${String(e)}`;
+      fail(`Conversion failed: ${String(e)}`);
     }
   }
 
@@ -503,10 +661,19 @@
       await api.mergeBooks(keepId, mergeIds);
       replaceBooks(await api.listBooks());
       duplicateGroups = await api.findDuplicates();
-      notice = "Merged duplicate entries.";
+      notify("Merged duplicate entries.");
     } catch (e) {
       duplicateError = String(e);
     }
+  }
+
+  async function openSettings(tab: "general" | "kindle") {
+    try {
+      settingsView = await api.getKindleSettings();
+    } catch {
+      settingsView = null;
+    }
+    settingsTab = tab;
   }
 
   async function saveKindleSettings(settings: KindleSettings, password: string | null) {
@@ -523,7 +690,7 @@
   }
 
   function closeSettings() {
-    showSettings = false;
+    settingsTab = null;
     pendingSend = null;
   }
 
@@ -537,62 +704,82 @@
 
 <svelte:window onkeydown={onKeydown} />
 
-<main>
-  <header>
-    <h1>Calibre Lite</h1>
-    {#if libraryPath}
-      <SearchBar bind:query />
-      <button onclick={importBooks}>Import books</button>
-      <button onclick={importFolder}>Import folder</button>
-      <button onclick={openDuplicates}>Find duplicates</button>
-      <button onclick={() => (showAppSettings = true)}>Settings</button>
-    {/if}
-  </header>
+<a class="skip-link" href="#library">Skip to library</a>
 
-  {#if error}
-    <p class="error banner" role="alert">{error}</p>
-  {/if}
-  {#if notice}
-    <p class="note banner" role="status">{notice}</p>
-  {/if}
+<main>
+  <AppBar
+    bind:query
+    bind:searchbar
+    showActions={Boolean(libraryPath) && !loading}
+    onaddfiles={importBooks}
+    onaddfolder={importFolder}
+    oncalibre={() => void importFromCalibre()}
+    onduplicates={() => void openDuplicates()}
+    onsettings={() => void openSettings("general")}
+  />
 
   {#if loading}
-    <p class="loading">Opening your library…</p>
+    <div id="library">
+      <BookGrid
+        books={[]}
+        covers={{}}
+        selected={new Set()}
+        loading={true}
+        onopen={() => {}}
+        onsend={() => {}}
+        onedit={() => {}}
+        onfetch={() => {}}
+        onselect={() => {}}
+        oncheck={() => {}}
+      />
+    </div>
   {:else if !libraryPath}
     <section class="setup" data-testid="setup">
       <h2>Set up your library</h2>
-      <p class="hint">Two ways to begin. Both keep your books as ordinary files on disk.</p>
+      <p class="setup-lead">
+        Two ways to begin. Both keep your books as ordinary files on disk — nothing is locked in.
+      </p>
       <div class="setup-paths">
         <button class="path-card" data-testid="path-calibre" onclick={importFromCalibre}>
-          <h3>Import from Calibre</h3>
+          <h3><Icon name="download" size={19} /> Import from Calibre</h3>
           <p>
             Choose your existing calibre library folder. Books, covers, series and tags are
-            copied into a new Calibre Lite library.
+            copied into a new Calibre Lite library; your calibre folder stays untouched.
           </p>
         </button>
         <button class="path-card" data-testid="path-new" onclick={startNewLibrary}>
-          <h3>Start a new library</h3>
-          <p>Choose an empty folder and add books as you go.</p>
+          <h3><Icon name="plus" size={19} /> Start a new library</h3>
+          <p>Pick a folder for a fresh library and add books as you go.</p>
         </button>
       </div>
     </section>
   {:else if books.length === 0}
-    <EmptyState onImport={importBooks} onImportFolder={importFolder} />
+    <div id="library">
+      <EmptyState onImport={importBooks} onImportFolder={importFolder} />
+    </div>
   {:else}
-    <SelectionToolbar
+    <ContextBar
       selectedCount={selected.size}
-      onselectall={selectAllVisible}
-      onedit={() => (bulkEditing = true)}
-      onremove={() => openRemove([...selected])}
-      onclear={clearSelection}
-    />
-    <SortFilterBar
+      totalVisible={visibleBooks.length}
+      canSend={selectedBooks.length === 1 && SENDABLE_FORMATS.includes(selectedBooks[0]?.formats[0]?.ext ?? "")}
       bind:sort={sortKey}
       bind:dir={sortDir}
       formats={facets.formats}
       tags={facets.tags}
       bind:selectedFormats
       bind:selectedTags
+      onedit={startContextEdit}
+      onfetch={startContextFetch}
+      onsend={() => {
+        const b = selectedBooks[0];
+        if (b) {
+          const ext = b.formats[0]?.ext ?? "";
+          void beginSend(b, ext);
+        }
+      }}
+      onremove={() => openRemove([...selected])}
+      onclear={clearSelection}
+      onselectall={selectAllVisible}
     />
     {#if visibleBooks.length === 0}
       <div class="no-results" data-testid="no-results">
@@ -601,68 +788,64 @@
       </div>
     {:else}
       <div class="library-layout">
-        <section class="grid" aria-label="Library" role="listbox" aria-multiselectable="true">
-          {#each visibleBooks as book (book.id)}
-            <BookCard
-              {book}
-              coverUrl={covers[book.id] ?? null}
-              sending={sendingId === book.id}
-              selected={selected.has(book.id)}
-              actionsDisabled={selected.size > 1}
-              onopen={openBook}
-              onsend={beginSend}
-              onedit={(b) => (editing = b)}
-              onfetch={startFetch}
-              onselect={onSelect}
-            />
-          {/each}
-        </section>
-        {#if selectedBooks.length === 0}
-          <aside class="details-panel" data-testid="details-hint">
-            <p class="hint">Select a book to see its details.</p>
-          </aside>
-        {:else if selectedBooks.length === 1}
-          <aside class="details-panel">
-            <BookDetails
-              book={selectedBooks[0]}
-              {libraryPath}
-              onopen={openBook}
-              onedit={(b) => (editing = b)}
-              onfetch={startFetch}
-              onsend={beginSend}
-              onsendusb={sendUsb}
-              onconvert={convertKindle}
-              onremove={(ids) => openRemove(ids)}
-            />
-          </aside>
+        <div class="library-content" id="library">
+          <BookGrid
+            books={visibleBooks}
+            {covers}
+            {selected}
+            sendingId={sendingId}
+            onopen={openBook}
+            onsend={beginSend}
+            onedit={openEdit}
+            onfetch={openFetch}
+            onselect={onSelect}
+            oncheck={toggleCheck}
+          />
+        </div>
+        {#if drawerBook}
+          <DetailsDrawer
+            book={drawerBook}
+            coverUrl={covers[drawerBook.id] ?? null}
+            {libraryPath}
+            onclose={clearSelection}
+            onopen={openBook}
+            onedit={openEdit}
+            onfetch={openFetch}
+            onsend={beginSend}
+            onsendusb={sendUsb}
+            onconvert={convertKindle}
+            onremove={openRemove}
+          />
         {/if}
       </div>
     {/if}
   {/if}
 
-  {#if editing}
-    <EditDialog book={editing} onsaved={saveEdit} onclose={() => (editing = null)} />
+  {#if metaDialog && metaBook}
+    {#key `${metaDialog.bookId}-${metaDialog.mode}-${metaDialog.queue?.index ?? "single"}`}
+      <MetadataDialog
+        book={metaBook}
+        initialMode={metaDialog.mode}
+        queue={metaQueue}
+        onsave={saveEdit}
+        onapply={applyMetadata}
+        onskip={skipQueue}
+        onstop={stopQueue}
+        onclose={closeMetaDialog}
+      />
+    {/key}
   {/if}
-  {#if fetching}
-    <FetchDialog
-      book={fetching}
-      {candidates}
-      loading={fetchLoading}
-      error={fetchError}
-      onapply={applyCandidate}
-      onclose={() => (fetching = null)}
-    />
-  {/if}
-  {#if showSettings}
-    <KindleSettingsSheet
-      view={settingsView}
-      onsave={saveKindleSettings}
-      ontest={testConnection}
-      onclose={closeSettings}
-    />
-  {/if}
-  {#if showAppSettings}
-    <SettingsSheet onclose={() => (showAppSettings = false)} onwatch={onWatchChange} />
+  {#if settingsTab}
+    {#key settingsTab}
+      <SettingsSheet
+        view={settingsView}
+        initialTab={settingsTab}
+        onsavekindle={saveKindleSettings}
+        ontestkindle={testConnection}
+        onwatch={onWatchChange}
+        onclose={closeSettings}
+      />
+    {/key}
   {/if}
   {#if showDuplicates}
     <DuplicatesDialog
@@ -695,4 +878,9 @@
       onclose={() => (bulkEditing = false)}
     />
   {/if}
+  {#if shortcutsOpen}
+    <ShortcutSheet onclose={() => (shortcutsOpen = false)} />
+  {/if}
 </main>
+
+<ToastHost />
