@@ -99,7 +99,7 @@ Deferred: multi-author sort name; per-source field ignore lists; server-side cov
 
 ### Dependencies / Assumptions
 
-- No new crates: `image` (already present) for cover validation/previews; `ureq` client already sends User-Agent and supports status retry.
+- Uses existing `image` + `ureq`; added the small `md-5` crate to reject Google's dummy placeholder covers by hash (as calibre does).
 - Google Books v1 API JSON shape (`items[].volumeInfo`), Open Library `/search.json` docs shape; fixtures capture both; network tests stay offline with scripted HTTP.
 - CSP still blocks remote images, so all previews remain `data:` URLs.
 - Amazon/Edelweiss are explicitly not implemented because calibre now requires a Camoucat/browser worker for them.
@@ -237,4 +237,4 @@ graph TD
 
 - R1–R16 true; AE1–AE6 pass as automated tests plus manual smoke.
 - Existing library upgrades cleanly; all previous features (imports, activity jobs, trash, search, covers/thumbs, Kindle) unchanged.
-- Installers under 25 MB; no new crate dependencies; 0.6.0 tagged and released with all platform assets.
+- Installers under 25 MB; only the `md-5` crate added (placeholder-cover detection); 0.6.0 tagged and released with all platform assets.

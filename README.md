@@ -12,14 +12,21 @@ What it does, and nothing else:
   cover and metadata).
 - **Search** by title and author; **double-click** a book to open it in the OS default reader
   app.
-- **Metadata workspace**: edit title, author, series + index, tags (chips), year, publisher,
-  language, ISBN, with validation. **Fetch metadata** opens the same dialog as a per-field
-  compare table — tick what to apply (only empty fields are pre-checked) and optionally
-  replace the cover; bulk selection reviews books one at a time (Apply & next / Skip).
-  Optional **auto-fetch** fills empty fields for "Unknown author" imports only, as a
-  background job with live progress and per-book errors in the **Activity** panel.
-  Open Library requests are paced (~1/s per host) and retry 429/503 with backoff so fetches
-  do not get rate-limited; Google Books is only queried when Open Library is empty.
+- **Metadata workspace**: edit title, authors, series + index, tags (chips), year, rating,
+  pubdate, comments, publisher, language, ISBN and identifiers, with validation. **Fetch
+  metadata** uses a calibre-style download: Google Books and Open Library are both queried
+  (tokens/queries built like calibre, results validated, ranked within each source and
+  merged field by field across sources), a results list shows source badges and Has
+  cover/Has summary, then a compare table in calibre's field order (Title, Authors, Series,
+  Tags, Rating, Publisher, Pubdate, Identifiers, Languages, Comments) shows current vs
+  suggested with per-field source labels. Differing fields are checked by default; Merge
+  combines tags, identifiers or comments; the cover picker offers the current cover plus
+  each source's cover sorted by resolution. Bulk selection reviews books one at a time
+  (Apply & next / Skip). Optional **auto-fetch** fills every empty field and the best cover
+  for "Unknown author" imports only, as a background job with live progress and per-book
+  errors in the **Activity** panel. Requests are paced (~1/s per host) and retry 429/503
+  with backoff; Settings → General → **Metadata sources** toggles Google Books and Open
+  Library.
 - **Activity panel** (app bar icon + badge): import, watch-folder and auto-fetch jobs with
   progress bars, current title, error lists and a Clear finished action; watch-folder poll
   failures are reported and deduplicated. Imports show a blocking overlay and cannot be
@@ -215,6 +222,23 @@ docs/plans/       the product and implementation plan behind this release
 30. Fetch several books in a row quickly: pauses between requests, transient 429s retry
     automatically, and a lasting limit shows “rate limiting requests; try again in a moment”.
 
+31. Fetch metadata with both sources enabled: results list shows source badges and Has
+    cover/Has summary flags; the diff lists calibre fields with source labels; untick a row
+    to keep the current value; Merge on Tags produces the union.
+32. Cover picker: current cover + one tile per source cover with dimensions; pick a
+    non-default tile and apply → cover changes; pick Keep current → text still applies.
+33. Settings → General → Metadata sources: turn off Google Books, fetch again → only Open
+    Library results/covers; turn both off → fetch shows “enable a metadata source in Settings”.
+34. Stop one source (e.g. block network to Google): the dialog shows an inline alert for
+    that source while Open Library results and covers remain usable.
+35. Edit Rating 4.5, Pubdate 1921-05-01, Comments, Identifiers `google: g1, isbn: …` → Save
+    persists, Year becomes 1921, the details drawer shows Rating/Pubdate/Comments.
+36. Invalid edit values: Rating 7 and Pubdate `20-1` show inline errors and block Save.
+37. Auto-fetch an unknown-author import: Activity fills author, series, rating, pubdate,
+    comments, identifiers and applies the highest-resolution cover option.
+38. Calibre import of a book whose metadata.opf has description/rating/identifiers: imported
+    Comments have tags stripped, Rating is halved from calibre's 0–10 scale, Identifiers include google/openlibrary.
+
 ## Known limits
 
 - PDF covers are placeholders; title, author, subject/keywords tags and creation year are read from PDFs.
@@ -225,8 +249,11 @@ docs/plans/       the product and implementation plan behind this release
   empty Trash from the Trash dialog (permanent deletion requires confirmation).
 - Thumbnails are generated lazily on first view and cached; the very first view of a large
   library pays a one-time decode cost per cover.
-- Bibliographic fetches are paced to respect Open Library rate limits, so a bulk review of
-  many books takes several seconds per book (progress is visible in the dialog and Activity).
+- Bibliographic fetches are paced to respect source rate limits, so a bulk review of many
+  books takes several seconds per book (progress is visible in the dialog and Activity).
+- Metadata sources are Google Books and Open Library. Calibre's Amazon and Edelweiss sources
+  are not included because they require a browser/anti-bot worker; multi-author values are
+  stored as calibre's display string (`A & B`).
 - Convert for Kindle is a minimal EPUB→MOBI6 writer (text and images; no CSS, no navigation TOC).
 - Watch folders are polled every 5 seconds while the app is open (no background service).
 - USB send looks for a mounted Kindle volume (a `documents` folder plus a `system` folder or

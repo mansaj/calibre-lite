@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.0 — 2026-12-29 Calibre-grade Metadata Download
+
+**Calibre-style fetch pipeline** (after studying calibre's `metadata/sources` and `gui2/metadata`)
+- **Both sources, configurable**: Google Books (v1 API) and Open Library search are queried for every fetch (Settings → General → Metadata sources can disable either); one source failing shows a clear inline alert while the other's results stay usable.
+- **Calibre queries and matching**: ISBN drives `isbn:` queries; otherwise title tokens (edition/year brackets and joiners stripped) plus first-author tokens (`Last, First` reordered) are used. Google results with a different ISBN are dropped and non-ISBN results must cover every query token.
+- **Ranking and merge**: within each source results sort by same identifier → reliable cover → complete fields → language → exact normalised title → longer comments → source order. Results for the same book across sources merge with calibre's rules: shortest title/publisher and fewest tags, longest authors/series/comments, earliest pubdate, average rating rounded to a half star, union of identifiers and sources, per-field source attribution. Up to 10 ranked results stay separate.
+- **Fields**: new **Rating** (0–5), **Pubdate** (YYYY / YYYY-MM / YYYY-MM-DD, syncs Year), **Comments** (plain text, HTML stripped) and **Identifiers** (`isbn`, `google`, `openlibrary`, `openlibrary_edition`). Calibre/EPUB extraction fills rating (calibre 0–10 → 0–5), descriptions, identifiers and full dates; sidecars and the index cache migrate transparently.
+- **Results list**: every candidate shows title, author, published date, source badges, and **Has cover / Has summary** flags like calibre's results view; selecting a result swaps the diff and covers.
+- **Diff in calibre's field order**: Title, Authors, Series, Tags, Rating, Publisher, Pubdate, Identifiers, Languages, Comments. Each row shows current, suggested and source; differing fields are checked by default (untick to keep the current value); Tags/Identifiers/Comments offer **Merge** with the existing value.
+- **Cover picker**: current cover plus every downloaded cover (Open Library by cover id, edition and ISBN; Google Books zoom-0) validated ≥50×50, dummy Google placeholder images rejected, previewed and sorted by resolution with pixel dimensions; pick one or keep current.
+- **Auto-fetch** now fills every empty field (series, rating, pubdate, comments, identifiers, …) and applies the best cover option.
+
+Notes: Amazon and Edelweiss sources from calibre are not included (they need a browser/anti-bot worker); multi-author results are stored as calibre's display string (`A & B`). Adds `md-5` for placeholder-cover detection.
+
 ## 0.5.0 — 2026-12-29 Library at Scale, Background Activity and Trash
 
 **Fixes and transparency**
