@@ -1029,6 +1029,10 @@
         onsave={saveEdit}
         onapply={applyMetadata}
         oncoverchange={coverChanged}
+        onopensettings={() => {
+          closeMetaDialog();
+          void openSettings("general");
+        }}
         onskip={skipQueue}
         onstop={stopQueue}
         onclose={closeMetaDialog}

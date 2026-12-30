@@ -1737,7 +1737,7 @@ kbd {
   object-fit: cover;
   border-radius: 4px;
 }
-.cover-placeholder {
+.cover-option .cover-placeholder {
   width: 96px;
   height: 144px;
   display: grid;
@@ -1858,3 +1858,26 @@ kbd {
   .edit-comments { grid-column: 1 / -1; }
   .fetch-layout { grid-template-columns: 190px minmax(0, 1fr); }
 }
+
+/* 0.8 polish */
+.library-content {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+.library-content::-webkit-scrollbar { width: 10px; }
+.library-content::-webkit-scrollbar-track { background: transparent; }
+.library-content::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 5px; }
+.sort-dir { border: 1px solid var(--border); background: var(--surface); border-radius: 999px; padding-inline: 8px; }
+.card .cover .cover-placeholder { border: none; border-radius: 0; }
+
+/* 0.8 compact fetch + persistent document scrollbar */
+html { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; overflow-y: scroll; }
+html::-webkit-scrollbar { width: 10px; }
+html::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 5px; }
+.cover-picker .cover-options { padding: 1px 2px 2px; }
+.cover-picker .cover-option { width: 48px; padding: 2px; }
+.cover-picker .cover-option img { width: 40px; height: 56px; }
+.cover-picker .cover-placeholder { width: 40px; height: 56px; }
+.diff-scroll .suggestion-table th { padding: 4px 7px; }
+.diff-scroll .suggestion-table td { padding: 4px 7px; }
+.result-row { padding: 6px 7px; gap: 2px; }

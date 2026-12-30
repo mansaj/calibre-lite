@@ -36,6 +36,7 @@
     onstop,
     onclose,
     oncoverchange,
+    onopensettings,
   }: {
     book: Book;
     initialMode?: "edit" | "suggest";
@@ -46,6 +47,7 @@
     onstop?: () => void;
     onclose: () => void;
     oncoverchange?: (book: Book, removed?: boolean) => void;
+    onopensettings?: () => void;
   } = $props();
 
   let mode = $state<"edit" | "fetch">(initialMode === "suggest" ? "fetch" : "edit");
@@ -559,6 +561,9 @@
               <p class="error source-alert" role="alert">
                 <Icon name="alert" size={14} />
                 <span>{err.message.startsWith(err.source) ? err.message : `${err.source}: ${err.message}`}</span>
+                {#if onopensettings && /api key/i.test(err.message)}
+                  <button type="button" class="ghost small" onclick={onopensettings}>Settings</button>
+                {/if}
                 <button type="button" class="ghost small" onclick={loadOutcome}>Retry</button>
               </p>
             {/each}
@@ -644,7 +649,7 @@
                       <td class="current">
                         {#if s.key === "tags" && s.current !== ""}
                           <span class="diff-tags">
-                            {#each listChips(s.current) as tag, tagIndex (tagIndex)}<span class="tag-chip">{tag}</span>{/each}
+                            {#each listChips(s.current) as tag, tagIndex (tagIndex)}<span class="tag-chip" title={tag}>{tag}</span>{/each}
                           </span>
                         {:else}
                           {s.current || "—"}
@@ -653,7 +658,7 @@
                       <td class="suggested">
                         {#if s.key === "tags"}
                           <span class="diff-tags">
-                            {#each listChips(displayedValue(s)) as tag, tagIndex (tagIndex)}<span class="tag-chip">{tag}</span>{/each}
+                            {#each listChips(displayedValue(s)) as tag, tagIndex (tagIndex)}<span class="tag-chip" title={tag}>{tag}</span>{/each}
                           </span>
                         {:else if s.key === "comments"}
                           <span class="diff-comments" title={displayedValue(s)}>{displayedValue(s)}</span>

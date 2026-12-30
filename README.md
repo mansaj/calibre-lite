@@ -271,9 +271,11 @@ docs/plans/       the product and implementation plan behind this release
 - Metadata sources are Google Books, Open Library and Internet Archive. Calibre's Amazon and
   Edelweiss sources are not included because they require a browser/anti-bot worker; multi-author
   values are stored as calibre's display string (`A & B`) and a book has one language value.
-- Fetch metadata lists the top 10 ranked candidates and up to 5 cover options; the cover picker
-  loads provider thumbnails directly (https images), and tag subjects are split on commas/semicolons
-  into individual tags with a 15-tag cap.
+- Fetch metadata lists the top 10 ranked candidates and up to 5 cover options; cover candidates are
+  limited to exact title matches so sequels do not leak covers into the picker. Thumbnails load
+  directly from provider URLs (https images), and tag subjects are split on commas/semicolons into
+  individual tags with a 15-tag cap.
+- Linux builds link WebKitGTK 4.1 (`webkit2gtk-4.1` on Arch, `libwebkit2gtk-4.1-0` on Debian/Ubuntu).
 - Google Books' anonymous daily quota can be exhausted; set a Google Books API key in Settings →
   General → Metadata sources (or rely on Open Library and Internet Archive).
 - Convert for Kindle is a minimal EPUB→MOBI6 writer (text and images; no CSS, no navigation TOC).

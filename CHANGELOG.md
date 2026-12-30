@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0 — 2026-12-30 Cover relevance, placeholder fix and dialog polish
+
+- **Covers match the book**: cover candidate collection is now restricted to results whose cleaned title matches the queried title, so fetching "Dune" no longer offers a Dune Messiah cover (and Cover Studio gets the same fix).
+- **Coverless cards fixed**: the card placeholder had been overridden by a 96×144 dashed box from the cover picker; it now fills the card with the initial-on-gradient placeholder again.
+- **Scroll styling**: thin custom scrollbar styles for the library and dialogs in WebKit builds that honor them, plus compact card spacing.
+- **Fetch dialog polish**: compact cover strip and diff rows (more fields visible without scrolling), tag chips carry full-text tooltips, and Google Books API-key errors now include a **Settings** button that closes the dialog and opens Settings.
+
 ## 0.7.0 — 2026-12-30 Metadata Studio, Cover Studio and UI Parity
 
 **Metadata editing (calibre three-pane layout)**

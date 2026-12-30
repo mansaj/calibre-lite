@@ -248,3 +248,34 @@ describe("MetadataDialog duplicate tag chips", () => {
     expect(chips).toContain("general");
   });
 });
+
+
+describe("MetadataDialog API key error", () => {
+  it("offers a Settings button for Google API key errors and calls onopensettings", async () => {
+    vi.mocked(api.fetchMetadata).mockResolvedValue({
+      ...outcome,
+      errors: [
+        {
+          source: "Google Books",
+          message:
+            "Google Books quota/rate limit reached — add a Google Books API key in Settings or try again later",
+        },
+      ],
+    });
+    const onopensettings = vi.fn();
+    render(MetadataDialog, {
+      props: {
+        book,
+        initialMode: "suggest",
+        onsave: vi.fn(),
+        onapply: vi.fn(),
+        onclose: vi.fn(),
+        onopensettings,
+      } as never,
+    });
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: "Fetch metadata" }));
+    const btn = await waitFor(() => within(sheet).getByRole("button", { name: "Settings" }));
+    await fireEvent.click(btn);
+    expect(onopensettings).toHaveBeenCalledTimes(1);
+  });
+});

@@ -583,3 +583,39 @@ fn internet_archive_normalizes_last_comma_first_creators() {
     let r = parsed.remove(0);
     assert_eq!(r.author, "Frank Herbert");
 }
+
+#[test]
+fn cover_options_only_come_from_exact_title_matches() {
+    let ol = r#"{"docs":[
+      {"title":"Dune","author_name":["Frank Herbert"],"cover_i":1},
+      {"title":"Dune Messiah","author_name":["Frank Herbert"],"cover_i":2}
+    ]}"#;
+    let http = ScriptedHttp::new(
+        Ok(ol.to_string()),
+        vec![
+            (
+                "https://covers.openlibrary.org/b/id/1-L.jpg",
+                png_bytes(60, 90),
+            ),
+            (
+                "https://covers.openlibrary.org/b/id/2-L.jpg",
+                png_bytes(70, 100),
+            ),
+        ],
+    );
+    let out = fetch_outcome(
+        &meta("Dune", "Frank Herbert"),
+        &http,
+        &fast_policy(0),
+        &throttle(),
+        &MetadataSources {
+            google_books: false,
+            open_library: true,
+            internet_archive: false,
+        },
+    )
+    .unwrap();
+    let urls: Vec<&str> = out.covers.iter().map(|c| c.url.as_str()).collect();
+    assert!(urls.contains(&"https://covers.openlibrary.org/b/id/1-L.jpg"));
+    assert!(!urls.contains(&"https://covers.openlibrary.org/b/id/2-L.jpg"));
+}

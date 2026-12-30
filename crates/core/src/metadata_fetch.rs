@@ -1587,7 +1587,19 @@ pub fn fetch_outcome_with_key(
     let covers = if all.is_empty() {
         Vec::new()
     } else {
-        collect_cover_options(&all, client)
+        // Covers must describe this book, not sequels or other titles that share a
+        // token with the query (e.g. "Dune Messiah" when fetching "Dune").
+        let wanted = cleanup_title(&meta.title);
+        let exact: Vec<SourceResult> = all
+            .iter()
+            .filter(|r| cleanup_title(&r.title) == wanted)
+            .cloned()
+            .collect();
+        if exact.is_empty() {
+            collect_cover_options(&all, client)
+        } else {
+            collect_cover_options(&exact, client)
+        }
     };
     let candidates = merge_results(&all, &query);
     Ok(FetchOutcome {
