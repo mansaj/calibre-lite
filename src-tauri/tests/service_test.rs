@@ -414,7 +414,7 @@ fn delete_books_removes_the_id_and_errors_on_unknown() {
     let h = harness();
     let books = with_library_and_books(&h);
     let id = books[0].id.clone();
-    let remaining = h.service.delete_books(&[id.clone()]).unwrap();
+    let remaining = h.service.delete_books(std::slice::from_ref(&id)).unwrap();
     assert!(remaining.is_empty());
     let err = h.service.delete_books(&[id]).expect_err("already gone");
     assert!(matches!(err, CoreError::InvalidLibrary(_)));
@@ -430,7 +430,11 @@ fn delete_books_validates_all_ids_before_deleting_any() {
         .delete_books(&[id.clone(), "missing-id".into()])
         .expect_err("unknown id");
     assert!(matches!(err, CoreError::InvalidLibrary(_)));
-    assert_eq!(h.service.list_books().unwrap().len(), 1, "nothing was deleted");
+    assert_eq!(
+        h.service.list_books().unwrap().len(),
+        1,
+        "nothing was deleted"
+    );
 }
 
 #[test]

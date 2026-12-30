@@ -81,7 +81,11 @@ async fn delete_books(state: Svc<'_>, ids: Vec<String>) -> Result<Vec<Book>, Str
 
 /// Apply one metadata patch to many books.
 #[tauri::command]
-async fn update_books(state: Svc<'_>, ids: Vec<String>, patch: MetaPatch) -> Result<Vec<Book>, String> {
+async fn update_books(
+    state: Svc<'_>,
+    ids: Vec<String>,
+    patch: MetaPatch,
+) -> Result<Vec<Book>, String> {
     let svc = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || svc.update_books(&ids, patch))
         .await

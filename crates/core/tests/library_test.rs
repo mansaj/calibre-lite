@@ -423,14 +423,23 @@ fn bulk_update_rejects_empty_and_unknown_selections_atomically() {
         .id;
 
     let err = lib
-        .update_many(&[], MetaPatch { tag: Some(Some("x".into())), ..Default::default() })
+        .update_many(
+            &[],
+            MetaPatch {
+                tag: Some(Some("x".into())),
+                ..Default::default()
+            },
+        )
         .expect_err("empty selection");
     assert!(matches!(err, CoreError::InvalidLibrary(_)));
 
     let err = lib
         .update_many(
             &[good.clone(), "missing-id".to_string()],
-            MetaPatch { tag: Some(Some("x".into())), ..Default::default() },
+            MetaPatch {
+                tag: Some(Some("x".into())),
+                ..Default::default()
+            },
         )
         .expect_err("unknown id");
     assert!(matches!(err, CoreError::InvalidLibrary(_)));
