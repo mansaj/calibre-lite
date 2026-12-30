@@ -12,6 +12,16 @@ What it does, and nothing else:
   cover and metadata).
 - **Search** by title and author; **double-click** a book to open it in the OS default reader
   app.
+- **Metadata fetch with covers**: candidates show title, author, year and cover preview;
+  applying can replace the cover (`cover.<ext>`); optional **auto-fetch** fills "Unknown
+  author" books on import.
+- **Import from Calibre**: the first-run screen has two paths — **Import from Calibre** (reads
+  `metadata.opf` and `cover.*` from a calibre library folder) or **Start a new library**.
+- **Find duplicates** and merge entries (formats, cover, empty series/tag; merged entries go
+  to the library trash).
+- **Watch folder** in Settings: new book files dropped into it are imported automatically.
+- **Send via USB** copies a book file into a mounted Kindle's `documents` folder; **Convert
+  for Kindle (MOBI)** makes a minimal EPUB→MOBI copy (text + images, no CSS/TOC).
 - **Select** books (click, Cmd/Ctrl-click, Select all visible), **bulk-edit** series and tag
   (Keep / Set / Clear) across the selection, and **remove** books — their folders move to
   `.calibre-lite/trash/` inside the library for recovery.
@@ -134,6 +144,14 @@ docs/plans/       the product and implementation plan behind this release
     survives a restart.
 12. Select a book → Remove → confirm: the card disappears and its folder is under
     `.calibre-lite/trash/` in the library folder.
+13. Fetch metadata: candidates show cover previews; unticking Replace cover applies text only.
+14. Settings → toggle auto-fetch, drop a PDF with unknown author → notice reports filled count.
+15. First-run: Import from Calibre with a calibre library folder → books, series and covers land
+    in the chosen new library folder.
+16. Find duplicates on two entries with the same title → merge → one entry keeps both formats.
+17. Settings → Watch folder → drop an EPUB into it → book appears within ~5 seconds.
+18. Select a book → Convert for Kindle (MOBI) → a MOBI badge appears; Send via USB copies the
+    file to a mounted Kindle's `documents` folder (or reports that no Kindle is connected).
 
 ## Known limits
 
@@ -141,8 +159,12 @@ docs/plans/       the product and implementation plan behind this release
 - No format conversion: files are stored and sent as-is. Amazon's Send to Kindle accepts
   EPUB, PDF, DOCX and TXT directly.
 - Unsigned installers.
-- Removed books stay in `<library>/.calibre-lite/trash/<id>-<time>/` until you delete them by
-  hand; there is no empty-trash button yet.
+- Removed or merged books stay in `<library>/.calibre-lite/trash/<id>-<time>/` until you delete
+  them by hand; there is no empty-trash button yet.
+- Convert for Kindle is a minimal EPUB→MOBI6 writer (text and images; no CSS, no navigation TOC).
+- Watch folders are polled every 5 seconds while the app is open (no background service).
+- USB send looks for a mounted Kindle volume (a `documents` folder plus a `system` folder or
+  "Kindle" in the volume name); no Kindle found is reported as an error.
 - Linux ships `.deb` and `.rpm` only. Tauri's AppImage bundler copies WebKitGTK into the
   image, which produced a 106 MB file and would duplicate the system browser engine; that
   is outside this app's size budget.

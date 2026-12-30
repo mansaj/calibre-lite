@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.0 — 2026-12-29
+
+Metadata, covers, migration and device paths.
+
+- **Covers in metadata fetch**: candidates carry a cover URL and an inlined preview; applying
+  applies title/author and (when **Replace cover** is ticked, default on) downloads the cover
+  to `cover.<ext>` replacing an old differently typed one. Cover failures leave the text
+  update and report "cover skipped".
+- **Auto-fetch on import** (Settings, off by default): new books with author "Unknown author"
+  get their top candidate applied with its cover.
+- **Import from Calibre**: the first-run screen offers two paths — **Import from Calibre**
+  (reads `metadata.opf` title/author/series/first subject and `cover.*`, copies book files)
+  or **Start a new library**.
+- **Duplicates**: Find duplicates groups entries by identical file bytes or same title with
+  matching authors; merge moves missing formats and cover into the kept book and trashes the rest.
+- **Watch folder** (Settings): a chosen folder is polled every 5s; new or changed book files
+  import automatically and the grid refreshes.
+- **Send via USB** (book details): copies a Kindle-readable format into a mounted Kindle's
+  `documents` folder; identical file is a no-op, a different same-name file is refused.
+- **Convert for Kindle (MOBI)** (book details): minimal EPUB→MOBI6 conversion (text + images,
+  no CSS/TOC) attached as a `.mobi` format.
+- Tests: 89 Rust, 76 Vitest, all offline.
+
 ## 0.2.0 — 2026-12-29
 
 Library essentials.
