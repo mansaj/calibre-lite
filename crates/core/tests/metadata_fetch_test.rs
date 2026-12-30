@@ -619,3 +619,22 @@ fn cover_options_only_come_from_exact_title_matches() {
     assert!(urls.contains(&"https://covers.openlibrary.org/b/id/1-L.jpg"));
     assert!(!urls.contains(&"https://covers.openlibrary.org/b/id/2-L.jpg"));
 }
+
+#[test]
+fn transport_errors_are_reported_in_plain_language() {
+    let http = ScriptedHttp::new(Err("timeout: global".to_string()), vec![]);
+    let out = fetch_outcome(
+        &meta("Dune", "Frank Herbert"),
+        &http,
+        &fast_policy(0),
+        &throttle(),
+        &MetadataSources {
+            google_books: false,
+            open_library: true,
+            internet_archive: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(out.errors.len(), 1);
+    assert_eq!(out.errors[0].message, "Open Library timed out; try again");
+}

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.0 — 2026-12-30 Fetch dialog height recovery
+
+- **More diff rows visible**: merged the book context line and Edit/Fetch tabs into one row, tightened dialog padding, rebalanced the diff table columns (checkbox 26 px, Field 92 px, Current 21%, Source 92 px, Suggested gets the rest), and rendered tag suggestions as a two-line comma summary instead of tall chip stacks so several field rows fit at once.
+- **Readable source alerts**: provider errors now span the full results pane in a tinted alert card with real Settings/Retry buttons, and transport failures are rewritten in plain language (e.g. `Open Library timed out; try again`) instead of raw strings like `timeout: global`. Source column widened so “Internet Archive” fits.
+- **Collapsible cover strip**: the cover picker can be hidden with a **Hide covers** toggle and reopened with **Show covers (N)**, giving the metadata diff the full right pane; Merge moved under the field label to free suggested-column width.
+- Covers connect count and Apply total remain explicit (`6 of 6 fields + 1 cover selected` → `Apply selected (7)`).
+
 ## 0.8.0 — 2026-12-30 Cover relevance, placeholder fix and dialog polish
 
 - **Covers match the book**: cover candidate collection is now restricted to results whose cleaned title matches the queried title, so fetching "Dune" no longer offers a Dune Messiah cover (and Cover Studio gets the same fix).

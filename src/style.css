@@ -1881,3 +1881,46 @@ html::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius:
 .diff-scroll .suggestion-table th { padding: 4px 7px; }
 .diff-scroll .suggestion-table td { padding: 4px 7px; }
 .result-row { padding: 6px 7px; gap: 2px; }
+
+/* 0.9 dialog height recovery */
+.meta-topline { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
+.meta-topline .dialog-book-line { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.meta-topline .candidate-tabs { margin: 0; flex: none; }
+.dialog-body.fixed-body { padding: 10px 16px 8px; gap: 8px; }
+.fetch-layout { gap: 10px; }
+.diff-scroll .suggestion-table th:nth-child(1) { width: 26px; }
+.diff-scroll .suggestion-table th:nth-child(2) { width: 92px; }
+.diff-scroll .suggestion-table th:nth-child(3) { width: 21%; }
+.diff-scroll .suggestion-table th:nth-child(5) { width: 92px; }
+.diff-scroll .suggestion-table td.field-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.diff-scroll .suggestion-table td.field-cell .merge-btn { margin: 0; }
+
+/* 0.9 compact diff rows + alert layout */
+.diff-tags-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: normal;
+}
+.source-alert { display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 4px 6px; align-items: start; }
+.source-alert > svg { margin-top: 2px; }
+.source-alert > span { min-width: 0; }
+.source-alert-actions { grid-column: 2; display: flex; gap: 6px; }
+
+/* 0.9 alert readability + source column */
+.source-alert {
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+  border-radius: 8px;
+}
+.source-alert-actions button {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 6px;
+  padding: 2px 8px;
+}
+.diff-scroll .suggestion-table th:nth-child(5) { width: 108px; }
+.diff-scroll .suggestion-table td:nth-child(5) { padding-left: 6px; padding-right: 6px; }
+.source-badge { font-size: 0.62rem; line-height: 1.25; }

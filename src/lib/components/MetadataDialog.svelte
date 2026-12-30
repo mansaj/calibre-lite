@@ -86,6 +86,7 @@
   let checked = $state<Set<FieldKey>>(new Set());
   let merged = $state<Set<FieldKey>>(new Set());
   let coverChoice = $state<string>("keep");
+  let coversExpanded = $state(true);
   let summary = $state<string | null>(null);
 
   const ratingValue = $derived.by(() => {
@@ -353,18 +354,19 @@
 </script>
 
 <Dialog title={dialogTitle} size="xl" fixedBody onclose={onclose}>
-  <p class="dialog-book-line"><strong>{book.meta.title}</strong> — {book.meta.author}</p>
-
-  {#if !inQueue}
-    <div class="candidate-tabs" role="tablist" aria-label="Metadata mode">
-      <button class:active={mode === "edit"} role="tab" aria-selected={mode === "edit"} onclick={() => (mode = "edit")}>
-        Edit metadata
-      </button>
-      <button class:active={mode === "fetch"} role="tab" aria-selected={mode === "fetch"} onclick={goFetch}>
-        <span class="btn-icon-label"><Icon name="fetch" size={14} /> Fetch metadata</span>
-      </button>
-    </div>
-  {/if}
+  <div class="meta-topline">
+    <p class="dialog-book-line"><strong>{book.meta.title}</strong> — {book.meta.author}</p>
+    {#if !inQueue}
+      <div class="candidate-tabs" role="tablist" aria-label="Metadata mode">
+        <button class:active={mode === "edit"} role="tab" aria-selected={mode === "edit"} onclick={() => (mode = "edit")}>
+          Edit metadata
+        </button>
+        <button class:active={mode === "fetch"} role="tab" aria-selected={mode === "fetch"} onclick={goFetch}>
+          <span class="btn-icon-label"><Icon name="fetch" size={14} /> Fetch metadata</span>
+        </button>
+      </div>
+    {/if}
+  </div>
 
   {#if mode === "edit"}
     {#if errorSummary}<p class="error-summary" role="alert">{errorSummary}</p>{/if}
@@ -558,14 +560,16 @@
         {#if outcome.errors.length > 0}
           <div class="source-alert-list">
             {#each outcome.errors as err, errIndex (errIndex)}
-              <p class="error source-alert" role="alert">
+              <div class="error source-alert" role="alert">
                 <Icon name="alert" size={14} />
                 <span>{err.message.startsWith(err.source) ? err.message : `${err.source}: ${err.message}`}</span>
-                {#if onopensettings && /api key/i.test(err.message)}
-                  <button type="button" class="ghost small" onclick={onopensettings}>Settings</button>
-                {/if}
-                <button type="button" class="ghost small" onclick={loadOutcome}>Retry</button>
-              </p>
+                <div class="source-alert-actions">
+                  {#if onopensettings && /api key/i.test(err.message)}
+                    <button type="button" class="ghost small" onclick={onopensettings}>Settings</button>
+                  {/if}
+                  <button type="button" class="ghost small" onclick={loadOutcome}>Retry</button>
+                </div>
+              </div>
             {/each}
           </div>
         {/if}
@@ -573,7 +577,7 @@
 
       <section class="compare-pane">
         {#if candidate}
-          {#if currentCover || covers.length > 0}
+          {#if coversExpanded && (currentCover || covers.length > 0)}
             <div class="cover-picker" role="radiogroup" aria-label="Choose cover">
               <div class="cover-options">
                 <button
@@ -618,6 +622,15 @@
           {:else}
             <div class="diff-toolbar">
               <span class="hint">{checked.size} of {suggestions.length} fields{coverSelected ? " + 1 cover" : ""} selected</span>
+              {#if currentCover || covers.length > 0}
+                <button
+                  class="ghost small"
+                  aria-expanded={coversExpanded}
+                  onclick={() => (coversExpanded = !coversExpanded)}
+                >
+                  {coversExpanded ? "Hide covers" : `Show covers (${covers.length})`}
+                </button>
+              {/if}
               <button class="ghost small" onclick={() => setAll(true)}>Select all</button>
               <button class="ghost small" onclick={() => setAll(false)}>Clear</button>
             </div>
@@ -648,18 +661,14 @@
                       </td>
                       <td class="current">
                         {#if s.key === "tags" && s.current !== ""}
-                          <span class="diff-tags">
-                            {#each listChips(s.current) as tag, tagIndex (tagIndex)}<span class="tag-chip" title={tag}>{tag}</span>{/each}
-                          </span>
+                          <span class="diff-tags-text" title={s.current}>{s.current}</span>
                         {:else}
                           {s.current || "—"}
                         {/if}
                       </td>
                       <td class="suggested">
                         {#if s.key === "tags"}
-                          <span class="diff-tags">
-                            {#each listChips(displayedValue(s)) as tag, tagIndex (tagIndex)}<span class="tag-chip" title={tag}>{tag}</span>{/each}
-                          </span>
+                          <span class="diff-tags-text" title={displayedValue(s)}>{displayedValue(s)}</span>
                         {:else if s.key === "comments"}
                           <span class="diff-comments" title={displayedValue(s)}>{displayedValue(s)}</span>
                         {:else}

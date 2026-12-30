@@ -121,6 +121,31 @@ impl FetchPolicy {
     }
 }
 
+fn source_name(host: &str) -> String {
+    if host.contains("googleapis.com") {
+        "Google Books".to_string()
+    } else if host.contains("openlibrary.org") {
+        "Open Library".to_string()
+    } else if host.contains("archive.org") {
+        "Internet Archive".to_string()
+    } else {
+        host.to_string()
+    }
+}
+
+/// Translate transport-level failures into short, readable source messages.
+fn friendly_source_error(host: &str, error: &str) -> String {
+    let lower = error.to_ascii_lowercase();
+    let name = source_name(host);
+    if lower.contains("timed out") || lower.contains("timeout") || lower.contains("time out") {
+        format!("{name} timed out; try again")
+    } else if lower.contains("dns") || lower.contains("resolve") || lower.contains("connection") {
+        format!("{name} could not be reached; check your connection and try again")
+    } else {
+        error.to_string()
+    }
+}
+
 fn friendly_rate_error(host: &str) -> String {
     if host.contains("googleapis.com") {
         "Google Books quota/rate limit reached — add a Google Books API key in Settings or try again later".to_string()
@@ -206,7 +231,7 @@ fn get_with_retry(
                     if is_rate_limited(&error) {
                         return Err(friendly_rate_error(&host));
                     }
-                    return Err(error);
+                    return Err(friendly_source_error(&host, &error));
                 }
                 let delay = retry_delay(&error, policy, attempt);
                 if !delay.is_zero() {

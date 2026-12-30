@@ -129,10 +129,8 @@ describe("MetadataDialog download flow", () => {
     // Merge tags with the existing tag.
     const tagsRow = within(sheet).getByLabelText("Use suggested Tags").closest("tr") as HTMLElement;
     await fireEvent.click(within(tagsRow).getByRole("button", { name: "Merge" }));
-    const chips = Array.from(tagsRow.querySelectorAll(".suggested .tag-chip")).map(
-      (el) => el.textContent,
-    );
-    expect(chips).toEqual(["Fiction", "Space", "New"]);
+    const tagsText = tagsRow.querySelector(".suggested .diff-tags-text")?.textContent?.trim();
+    expect(tagsText).toBe("Fiction, Space, New");
 
     // Pick the second cover option (Google Books).
     const coverGroup = within(sheet).getByRole("radiogroup", { name: "Choose cover" });
@@ -240,12 +238,10 @@ describe("MetadataDialog duplicate tag chips", () => {
     const sheet = await waitFor(() => screen.getByRole("dialog", { name: "Fetch metadata" }));
     await waitFor(() => expect(within(sheet).getAllByText("Fiction").length).toBeGreaterThan(0));
     const tagsRow = within(sheet).getByText("Tags").closest("tr") as HTMLElement;
-    const chips = Array.from(tagsRow.querySelectorAll(".suggested .tag-chip")).map(
-      (el) => el.textContent,
-    );
-    expect(chips).toContain("Fiction");
-    expect(chips).toContain("science fiction");
-    expect(chips).toContain("general");
+    const tagsText = tagsRow.querySelector(".suggested .diff-tags-text")?.textContent ?? "";
+    expect(tagsText).toContain("Fiction");
+    expect(tagsText).toContain("science fiction");
+    expect(tagsText).toContain("general");
   });
 });
 
