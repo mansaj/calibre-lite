@@ -375,7 +375,7 @@ fn cover_options_are_validated_previewed_and_ranked_by_area() {
     assert_eq!(options[0].url, big);
     assert_eq!((options[0].width, options[0].height), (120, 180));
     assert_eq!(options[1].url, small);
-    assert!(options[0].preview.starts_with("data:image/jpeg;base64,"));
+    assert_eq!(options[0].preview, big);
 
     let tiny = parse_open_library(r#"{"docs":[{"title":"Tiny","author_name":["A"],"cover_i":1}]}"#)
         .remove(0);
@@ -493,9 +493,18 @@ fn clean_subjects_splits_caps_and_dedupes() {
         "Fiction".into(),
         "fiction".into(),
         "COMPUTERS / Information Theory".into(),
+        "Fiction, science fiction, general".into(),
         "a very long subject heading that should definitely be dropped because it exceeds forty chars".into(),
     ]);
-    assert_eq!(cleaned, vec!["Fiction", "Information Theory"]);
+    assert_eq!(
+        cleaned,
+        vec![
+            "Fiction",
+            "Information Theory",
+            "science fiction",
+            "general"
+        ]
+    );
 }
 
 #[test]
@@ -555,4 +564,22 @@ fn internet_archive_can_be_disabled() {
     .unwrap();
     assert_eq!(out.candidates.len(), 1);
     assert_eq!(out.candidates[0].sources, vec!["Internet Archive"]);
+}
+
+#[test]
+fn open_library_prefers_english_in_multi_language_lists() {
+    let mut parsed = parse_open_library(
+        r#"{"docs":[{"title":"Dune","author_name":["Frank Herbert"],"language":["dut","fre","eng"]}]}"#,
+    );
+    let r = parsed.remove(0);
+    assert_eq!(r.language.as_deref(), Some("en"));
+}
+
+#[test]
+fn internet_archive_normalizes_last_comma_first_creators() {
+    let mut parsed = parse_internet_archive(
+        r#"{"response":{"docs":[{"identifier":"dune-ia","title":"Dune","creator":"Herbert, Frank"}]}}"#,
+    );
+    let r = parsed.remove(0);
+    assert_eq!(r.author, "Frank Herbert");
 }

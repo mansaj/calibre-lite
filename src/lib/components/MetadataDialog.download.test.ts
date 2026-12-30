@@ -222,3 +222,29 @@ describe("MetadataDialog fetch states", () => {
     await waitFor(() => expect(api.fetchMetadata).toHaveBeenCalledTimes(2));
   });
 });
+
+
+describe("MetadataDialog duplicate tag chips", () => {
+  it("renders tags that split into duplicate words with applied subjects", async () => {
+    vi.mocked(api.fetchMetadata).mockResolvedValue({
+      ...outcome,
+      candidates: [
+        {
+          ...outcome.candidates[0],
+          tags: ["Fiction", "Fiction, science fiction, general", "Fiction"],
+        },
+      ],
+      covers: [],
+    });
+    renderSuggest();
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: "Fetch metadata" }));
+    await waitFor(() => expect(within(sheet).getAllByText("Fiction").length).toBeGreaterThan(0));
+    const tagsRow = within(sheet).getByText("Tags").closest("tr") as HTMLElement;
+    const chips = Array.from(tagsRow.querySelectorAll(".suggested .tag-chip")).map(
+      (el) => el.textContent,
+    );
+    expect(chips).toContain("Fiction");
+    expect(chips).toContain("science fiction");
+    expect(chips).toContain("general");
+  });
+});

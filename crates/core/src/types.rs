@@ -222,7 +222,7 @@ pub struct CoverOption {
     pub url: String,
     pub width: u32,
     pub height: u32,
-    /// Small JPEG preview as a `data:` URL.
+    /// Image source for the picker: a `data:` URL in tests, or the remote URL in production.
     pub preview: String,
 }
 

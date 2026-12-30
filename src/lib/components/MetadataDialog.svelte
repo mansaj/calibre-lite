@@ -116,12 +116,18 @@
   );
 
   onMount(() => {
+    const onWindowError = (event: ErrorEvent) => {
+      fetchError = `Unexpected error: ${event.message}`;
+      fetchLoading = false;
+    };
+    window.addEventListener("error", onWindowError);
     if (initialMode === "suggest") {
       void loadOutcome();
     }
     if (book.meta.cover) {
       void refreshCover();
     }
+    return () => window.removeEventListener("error", onWindowError);
   });
 
   async function refreshCover() {
@@ -344,7 +350,7 @@
   }
 </script>
 
-<Dialog title={dialogTitle} size="xl" onclose={onclose}>
+<Dialog title={dialogTitle} size="xl" fixedBody onclose={onclose}>
   <p class="dialog-book-line"><strong>{book.meta.title}</strong> — {book.meta.author}</p>
 
   {#if !inQueue}
@@ -423,7 +429,7 @@
               Clear tags
             </button>
           </div>
-          <TagInput bind:tags />
+          <TagInput bind:tags showLabel={false} />
         </div>
         <div class="edit-row">
           <label class="field">
@@ -504,6 +510,7 @@
         <p class="hint">Searching the enabled metadata sources…</p>
       </aside>
       <section class="compare-pane">
+        {#if fetchError}<p class="error" role="alert">{fetchError}</p>{/if}
         <div class="loading-row" role="status">
           <span class="spinner" aria-hidden="true"></span>
           <span>Searching Google Books, Open Library and Internet Archive…</span>
@@ -548,10 +555,10 @@
         {/if}
         {#if outcome.errors.length > 0}
           <div class="source-alert-list">
-            {#each outcome.errors as err (err.source + err.message)}
+            {#each outcome.errors as err, errIndex (errIndex)}
               <p class="error source-alert" role="alert">
                 <Icon name="alert" size={14} />
-                <span>{err.source}: {err.message}</span>
+                <span>{err.message.startsWith(err.source) ? err.message : `${err.source}: ${err.message}`}</span>
                 <button type="button" class="ghost small" onclick={loadOutcome}>Retry</button>
               </p>
             {/each}
@@ -569,7 +576,9 @@
                   class="cover-option"
                   class:active={coverChoice === "keep"}
                   role="radio"
+                  aria-label="Keep current"
                   aria-checked={coverChoice === "keep"}
+                  title="Keep current cover"
                   onclick={() => (coverChoice = "keep")}
                 >
                   {#if currentCover}
@@ -585,7 +594,9 @@
                     class="cover-option"
                     class:active={coverChoice === `new:${index}`}
                     role="radio"
+                    aria-label={`${option.label} ${option.width}×${option.height}`}
                     aria-checked={coverChoice === `new:${index}`}
+                    title={`${option.label} — ${option.width}×${option.height}`}
                     onclick={() => (coverChoice = `new:${index}`)}
                   >
                     <img src={option.preview} alt={`${option.label} cover`} />
@@ -601,7 +612,7 @@
             <p class="hint">No changes suggested — this book already matches.</p>
           {:else}
             <div class="diff-toolbar">
-              <span class="hint">{checked.size} of {suggestions.length} fields selected</span>
+              <span class="hint">{checked.size} of {suggestions.length} fields{coverSelected ? " + 1 cover" : ""} selected</span>
               <button class="ghost small" onclick={() => setAll(true)}>Select all</button>
               <button class="ghost small" onclick={() => setAll(false)}>Clear</button>
             </div>
@@ -633,7 +644,7 @@
                       <td class="current">
                         {#if s.key === "tags" && s.current !== ""}
                           <span class="diff-tags">
-                            {#each listChips(s.current) as tag (tag)}<span class="tag-chip">{tag}</span>{/each}
+                            {#each listChips(s.current) as tag, tagIndex (tagIndex)}<span class="tag-chip">{tag}</span>{/each}
                           </span>
                         {:else}
                           {s.current || "—"}
@@ -642,7 +653,7 @@
                       <td class="suggested">
                         {#if s.key === "tags"}
                           <span class="diff-tags">
-                            {#each listChips(displayedValue(s)) as tag (tag)}<span class="tag-chip">{tag}</span>{/each}
+                            {#each listChips(displayedValue(s)) as tag, tagIndex (tagIndex)}<span class="tag-chip">{tag}</span>{/each}
                           </span>
                         {:else if s.key === "comments"}
                           <span class="diff-comments" title={displayedValue(s)}>{displayedValue(s)}</span>

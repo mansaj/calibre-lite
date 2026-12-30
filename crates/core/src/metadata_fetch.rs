@@ -36,13 +36,6 @@ const GOOGLE_DUMMY_MD5: [&str; 2] = [
 /// Real HTTP client backed by `ureq`.
 pub struct UreqClient;
 
-fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_global(Some(FETCH_TIMEOUT))
-        .build()
-        .new_agent()
-}
-
 impl HttpClient for UreqClient {
     fn get(&self, url: &str) -> std::result::Result<String, String> {
         let agent = ureq::Agent::config_builder()
@@ -52,7 +45,7 @@ impl HttpClient for UreqClient {
             .new_agent();
         let mut response = agent
             .get(url)
-            .header("User-Agent", "calibre-lite/0.6")
+            .header("User-Agent", "calibre-lite/0.7")
             .call()
             .map_err(|e| e.to_string())?;
         let status = response.status().as_u16();
@@ -75,9 +68,14 @@ impl HttpClient for UreqClient {
     }
 
     fn get_bytes(&self, url: &str) -> std::result::Result<Vec<u8>, String> {
-        let mut response = agent()
+        let cover_agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(6)))
+            .http_status_as_error(false)
+            .build()
+            .new_agent();
+        let mut response = cover_agent
             .get(url)
-            .header("User-Agent", "calibre-lite/0.6")
+            .header("User-Agent", "calibre-lite/0.7")
             .call()
             .map_err(|e| e.to_string())?;
         let mut buf = Vec::new();
@@ -350,6 +348,29 @@ pub fn cleanup_title(title: &str) -> String {
     cleaned.trim().to_string()
 }
 
+fn pick_language(values: Vec<String>) -> Option<String> {
+    let langs: Vec<String> = values.iter().filter_map(|l| canonical_lang(l)).collect();
+    langs
+        .iter()
+        .find(|l| l.as_str() == "en")
+        .cloned()
+        .or_else(|| langs.into_iter().next())
+}
+
+fn display_author(raw: &str) -> String {
+    let name = raw.trim();
+    if name.matches(',').count() == 1 && !name.contains('&') && !name.contains(';') {
+        if let Some((last, first)) = name.split_once(',') {
+            let last = last.trim();
+            let first = first.trim();
+            if !last.is_empty() && !first.is_empty() && !first.contains(',') {
+                return format!("{first} {last}");
+            }
+        }
+    }
+    name.to_string()
+}
+
 /// Map 3-letter/library language codes to simple ISO codes.
 pub fn canonical_lang(raw: &str) -> Option<String> {
     let code = raw.trim().to_ascii_lowercase();
@@ -358,19 +379,19 @@ pub fn canonical_lang(raw: &str) -> Option<String> {
     }
     let base = code.split(['-', '_']).next().unwrap_or(&code);
     let mapped = match base {
-        "eng" | "en" => "en",
-        "fre" | "fra" | "fr" => "fr",
-        "ger" | "deu" | "de" => "de",
-        "spa" | "es" => "es",
-        "ita" | "it" => "it",
-        "por" | "pt" => "pt",
-        "rus" | "ru" => "ru",
-        "jpn" | "ja" => "ja",
-        "chi" | "zho" | "zh" => "zh",
-        "dut" | "nld" | "nl" => "nl",
-        "swe" | "sv" => "sv",
-        "pol" | "pl" => "pl",
-        "lat" | "la" => "la",
+        "eng" | "en" | "english" => "en",
+        "fre" | "fra" | "fr" | "french" => "fr",
+        "ger" | "deu" | "de" | "german" => "de",
+        "spa" | "es" | "spanish" => "es",
+        "ita" | "it" | "italian" => "it",
+        "por" | "pt" | "portuguese" => "pt",
+        "rus" | "ru" | "russian" => "ru",
+        "jpn" | "ja" | "japanese" => "ja",
+        "chi" | "zho" | "zh" | "chinese" => "zh",
+        "dut" | "nld" | "nl" | "dutch" => "nl",
+        "swe" | "sv" | "swedish" => "sv",
+        "pol" | "pl" | "polish" => "pl",
+        "lat" | "la" | "latin" => "la",
         "und" => return None,
         other => return Some(other.to_string()),
     };
@@ -772,9 +793,7 @@ pub fn parse_open_library(body: &str) -> Vec<SourceResult> {
             .map(|y| y as i32);
         let pubdate = earliest.or_else(|| first_year.map(|y| y.to_string()));
         let year = first_year.or_else(|| pubdate.as_deref().and_then(util::year_from_pubdate));
-        let language = string_list(doc, "language")
-            .into_iter()
-            .find_map(|l| canonical_lang(&l));
+        let language = pick_language(string_list(doc, "language"));
         let tags: Vec<String> = util::clean_subjects(&string_list(doc, "subject"));
         let mut all_isbns: Vec<String> = Vec::new();
         for raw in string_list(doc, "isbn") {
@@ -880,7 +899,11 @@ pub fn parse_internet_archive(body: &str) -> Vec<SourceResult> {
         let author = if authors.is_empty() {
             "Unknown author".to_string()
         } else {
-            authors.join(" & ")
+            authors
+                .iter()
+                .map(|a| display_author(a))
+                .collect::<Vec<_>>()
+                .join(" & ")
         };
         let publisher = first_string(doc, "publisher");
         let raw_date = first_string(doc, "date");
@@ -889,9 +912,7 @@ pub fn parse_internet_archive(body: &str) -> Vec<SourceResult> {
             .as_deref()
             .and_then(util::year_from_pubdate)
             .or_else(|| raw_date.as_deref().and_then(util::year_from_date));
-        let language = string_list(doc, "language")
-            .into_iter()
-            .find_map(|l| canonical_lang(&l));
+        let language = pick_language(string_list(doc, "language"));
         let tags = util::clean_subjects(&string_list(doc, "subject"));
         let description = first_string(doc, "description").map(|d| util::strip_html(&d));
         let comments = description.filter(|c| !c.is_empty());
@@ -1006,7 +1027,7 @@ fn comments_band(comments: &Option<String>) -> i32 {
     }
 }
 
-fn rank_score(result: &SourceResult, query: &QueryCtx) -> (u8, u8, u8, u8, u8, i32, usize) {
+fn rank_score(result: &SourceResult, query: &QueryCtx) -> (u8, u8, u8, u8, u8, i32, u8, usize) {
     let same_identifier = if let Some(isbn) = query.isbn.as_deref() {
         if result.all_isbns.iter().any(|i| i == isbn) || result.isbn.as_deref() == Some(isbn) {
             1
@@ -1039,13 +1060,62 @@ fn rank_score(result: &SourceResult, query: &QueryCtx) -> (u8, u8, u8, u8, u8, i
     let comments_score = -comments_band(&result.comments);
     (
         same_identifier,
+        title_mismatch,
+        language_mismatch,
         cover_score,
         all_fields,
-        language_mismatch,
-        title_mismatch,
         comments_score,
+        source_priority(result.source),
         result.source_rank,
     )
+}
+
+fn source_priority(source: &str) -> u8 {
+    match source {
+        "googlebooks" => 1,
+        "openlibrary" => 2,
+        _ => 3,
+    }
+}
+
+/// Lower is better. Title and language fit dominate; fields and source order
+/// only break ties between otherwise comparable records.
+fn candidate_relevance(result: &SourceResult, query: &QueryCtx) -> u32 {
+    let (
+        same_identifier,
+        title_mismatch,
+        language_mismatch,
+        cover_score,
+        all_fields,
+        comments_score,
+        source_prio,
+        source_rank,
+    ) = rank_score(result, query);
+    let mut score: u32 = 0;
+    if query.isbn.is_some() && same_identifier != 1 {
+        score += 200_000;
+    }
+    if title_mismatch != 1 {
+        score += 100_000;
+    }
+    if language_mismatch != 1 {
+        score += 50_000;
+    }
+    if cover_score != 1 {
+        score += 10_000;
+    }
+    if all_fields != 1 {
+        score += 5_000;
+    }
+    score += match comments_score {
+        0 => 0,
+        -1 => 500,
+        -2 => 1_000,
+        _ => 2_000,
+    };
+    score += (source_prio as u32) * 1_000;
+    score += (source_rank.min(100) as u32) * 5;
+    score
 }
 
 fn rank_results(results: Vec<SourceResult>, query: &QueryCtx) -> Vec<SourceResult> {
@@ -1277,12 +1347,11 @@ fn merge_group(group: &[SourceResult], query: &QueryCtx) -> Candidate {
     });
     let has_cover = group.iter().any(|r| r.has_cover) || cover_url.is_some();
     let has_summary = comments.is_some() || group.iter().any(|r| r.has_summary);
-    let relevance = if group.is_empty() {
-        0
-    } else {
-        let total: usize = group.iter().map(|r| r.source_rank).sum();
-        (total as f32 / group.len() as f32).round() as u32
-    };
+    let relevance = group
+        .iter()
+        .map(|r| candidate_relevance(r, query))
+        .min()
+        .unwrap_or(u32::MAX);
     let _ = query;
     Candidate {
         title,
@@ -1333,7 +1402,7 @@ pub fn merge_results(results: &[SourceResult], query: &QueryCtx) -> Vec<Candidat
             .cmp(&(b.relevance, source_rank_of(b)))
             .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
     });
-    candidates.truncate(10);
+    candidates.truncate(5);
     candidates
 }
 
@@ -1366,31 +1435,57 @@ pub fn collect_cover_options(
             }
         }
     }
+    // Download candidate covers in parallel so a slow provider cannot stall the dialog.
+    let attempts: Vec<(String, String, &'static str)> = urls.into_iter().take(8).collect();
+    let collected: Vec<(CoverOption, String)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = attempts
+            .into_iter()
+            .map(|(url, label, source)| {
+                scope.spawn(move || -> Option<(CoverOption, String)> {
+                    let bytes = client.get_bytes(&url).ok()?;
+                    if source == "googlebooks"
+                        && GOOGLE_DUMMY_MD5.contains(&md5_hex(&bytes).as_str())
+                    {
+                        return None;
+                    }
+                    let (_preview, width, height) = crate::covers::image_data_url(&bytes, 240)?;
+                    if width < 50 || height < 50 {
+                        return None;
+                    }
+                    let hash = md5_hex(&bytes);
+                    // Keep the IPC payload small: the webview loads the cover from
+                    // its remote URL instead of receiving a base64 preview.
+                    let preview = url.clone();
+                    Some((
+                        CoverOption {
+                            source: source.to_string(),
+                            label,
+                            url,
+                            width,
+                            height,
+                            preview,
+                        },
+                        hash,
+                    ))
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|handle| handle.join().ok().flatten())
+            .collect()
+    });
+    let mut seen: HashSet<String> = HashSet::new();
     let mut options: Vec<CoverOption> = Vec::new();
-    for (url, label, source) in urls.into_iter().take(12) {
-        let Ok(bytes) = client.get_bytes(&url) else {
-            continue;
-        };
-        if source == "googlebooks" && GOOGLE_DUMMY_MD5.contains(&md5_hex(&bytes).as_str()) {
-            continue;
+    for (option, hash) in collected {
+        if seen.insert(hash) {
+            options.push(option);
         }
-        let Some((preview, width, height)) = crate::covers::image_data_url(&bytes, 240) else {
-            continue;
-        };
-        if width < 50 || height < 50 {
-            continue;
-        }
-        options.push(CoverOption {
-            source: source.to_string(),
-            label,
-            url,
-            width,
-            height,
-            preview,
-        });
     }
     options.sort_by(|a, b| {
-        (b.width as u64 * b.height as u64).cmp(&(a.width as u64 * a.height as u64))
+        (b.width as u64 * b.height as u64)
+            .cmp(&(a.width as u64 * a.height as u64))
+            .then_with(|| a.url.cmp(&b.url))
     });
     options.truncate(5);
     options
@@ -1494,14 +1589,7 @@ pub fn fetch_outcome_with_key(
     } else {
         collect_cover_options(&all, client)
     };
-    let mut candidates = merge_results(&all, &query);
-    for candidate in &mut candidates {
-        if let Some(url) = candidate.cover_url.as_deref() {
-            if let Some(option) = covers.iter().find(|c| c.url == url) {
-                candidate.cover_preview = Some(option.preview.clone());
-            }
-        }
-    }
+    let candidates = merge_results(&all, &query);
     Ok(FetchOutcome {
         candidates,
         covers,

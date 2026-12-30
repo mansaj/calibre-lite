@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.7.0 — 2026-12-30 Metadata Studio, Cover Studio and UI Parity
+
+**Metadata editing (calibre three-pane layout)**
+- The Edit metadata dialog now mirrors calibre: cover panel on the left (preview, **Change cover…**, **Remove cover**), the field column in the middle in calibre's order, and a Comments panel on the right. Fields gained clear controls: a 5-star **Rating** widget with numeric half-star display and clear, Clear tags, Clear publisher, Clear pubdate, Clear identifiers; tabs are now **Edit metadata** / **Fetch metadata**.
+
+**Cover Studio**
+- New **Change cover** dialog: downloads provider covers (Open Library, Internet Archive, Google Books) into a selectable grid with source labels and pixel dimensions alongside the current cover, with **Choose file…** for a local image, **Remove cover**, loading state and compact provider errors.
+- New core/service/commands: `fetch_covers`, `apply_cover_file`, `remove_cover`; cover changes apply immediately and show "Cover updated." / "Cover removed." toasts.
+
+**Metadata fetching**
+- **Internet Archive** is now a third metadata and cover source (advancedsearch JSON, `archive.org/services/img` covers, identifier `internetarchive`), enabled by default with its own Settings toggle.
+- **Google Books API key** setting (masked, never shown after saving, with Clear) raises Google's anonymous daily quota; Google 429 quota errors now fail fast with a clear "add a Google Books API key in Settings" message instead of sleeping through retries.
+- Candidate ranking now prioritizes exact title and language match, then cover/field completeness and source order (instead of trusting the source's raw result index); identical provider covers are de-duplicated by content hash.
+- Open Library/Internet Archive language lists prefer English (or the first language) instead of the raw first value; Internet Archive "Last, First" creators are normalized to "First Last".
+- Cover picker thumbnails load from their provider URL (CSP img-src now allows https images); candidate/comments fields stay unchanged.
+- Open Library / Internet Archive subjects are cleaned: BISAC slash headings become their trailing segment, long headings dropped, duplicates removed case-insensitively, capped at 15 tags.
+- Fetch dialog rebuilt as two panes: ranked results list (title, author, year, source badges, Has cover/Has summary) on the left, cover strip and a fixed-width diff table on the right; tag values are chips, comments clamp to 4 lines, columns no longer break words mid-letter, source errors are compact with Retry, loading shows a spinner, and the footer is a fixed Close / Apply selected (N) bar.
+- Results are no longer hidden below the fold: the cover strip and diff scroll inside the pane and the results list is always visible.
+
+**Dialogs and main window fixes**
+- Dialog shell fixed: headers and footers are pinned, bodies scroll inside a `calc(100vh - 32px)` sheet, so Save / Cancel / Apply are never clipped at the 906×508 window size; new `xl` dialog width.
+- Main library polish: empty state is vertically centered with one primary action and the header Add button hidden while empty; search field grows to fill the app bar; the toolbar has an explicit **All** format chip, thin scrollbar for the chip strip, labeled sort direction and 36 px hit targets; **Select all** flips to **Clear selection**; the footer count only appears when filtered or batched; grid bottom padding and scrollbar gutter added; Activity button has a tooltip and larger hit area.
+- **Fixed Fetch metadata freezing on real results**: tag chips were keyed by tag text, so subjects containing commas ("Fiction, science fiction, general") produced duplicate keys and Svelte aborted rendering, leaving the dialog spinning forever. Tag subjects now split on commas/semicolons in the cleaner and chips are keyed by position; source errors no longer repeat the provider name ("Google Books: Google Books …").
+- **Window minimum size** lowered to 760×460 so tiling window managers can give the app a small tile without clipping modal footers at the compositor boundary.
+- **Fixed upgrade regression**: opening a library whose index is empty (for example after the 0.6 schema change) now rebuilds from the per-book sidecars instead of showing an empty library.
+
 ## 0.6.0 — 2026-12-29 Calibre-grade Metadata Download
 
 **Calibre-style fetch pipeline** (after studying calibre's `metadata/sources` and `gui2/metadata`)

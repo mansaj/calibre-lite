@@ -7,6 +7,7 @@
     onclose,
     size = "md",
     dismissible = true,
+    fixedBody = false,
     children,
     footer,
   }: {
@@ -14,6 +15,7 @@
     onclose: () => void;
     size?: "sm" | "md" | "lg" | "xl";
     dismissible?: boolean;
+    fixedBody?: boolean;
     children?: Snippet;
     footer?: Snippet;
   } = $props();
@@ -98,7 +100,7 @@
         </button>
       {/if}
     </header>
-    <div class="dialog-body">
+    <div class="dialog-body" class:fixed-body={fixedBody}>
       {@render children?.()}
     </div>
     {#if footer}

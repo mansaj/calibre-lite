@@ -22,7 +22,10 @@ What it does, and nothing else:
   suggested with per-field source labels. Differing fields are checked by default; Merge
   combines tags, identifiers or comments; the cover picker offers the current cover plus
   each source's cover sorted by resolution. Bulk selection reviews books one at a time
-  (Apply & next / Skip). Optional **auto-fetch** fills every empty field and the best cover
+  (Apply & next / Skip). The Edit dialog uses calibre's three-pane layout — cover panel
+  (Change cover…, Remove cover), fields with clear controls and a 5-star rating widget,
+  and a Comments panel — while **Change cover** opens the Cover Studio grid with provider
+  covers, local image files and cover removal. Optional **auto-fetch** fills every empty field and the best cover
   for "Unknown author" imports only, as a background job with live progress and per-book
   errors in the **Activity** panel. Requests are paced (~1/s per host) and retry 429/503
   with backoff; Settings → General → **Metadata sources** toggles Google Books and Open
@@ -239,6 +242,20 @@ docs/plans/       the product and implementation plan behind this release
 38. Calibre import of a book whose metadata.opf has description/rating/identifiers: imported
     Comments have tags stripped, Rating is halved from calibre's 0–10 scale, Identifiers include google/openlibrary.
 
+39. Open Edit metadata on a 906×508 window: cover panel, Star rating, Comments pane and the
+    Save/Cancel footer are all fully visible without clipping; Change cover opens Cover Studio.
+40. Cover Studio: provider covers load with dimensions; pick one → Use cover → toast “Cover
+    updated.”; Choose file → image applied; Remove cover → placeholder and “Cover removed.”.
+41. Fetch metadata: spinner while searching; results list left, cover strip + diff right; tags
+    are chips, comments clamped; source alerts have Retry; only Close + Apply selected in footer.
+42. Settings → Metadata sources has Google Books, Open Library, Internet Archive; entering a key
+    saves it masked; Clear removes it; Google 429 shows the “add a Google Books API key” message.
+43. Internet Archive: fetch a book with only IA enabled → result + IA cover appears.
+44. Delete `.calibre-lite/index.sqlite` in a library folder, reopen → books reappear from sidecars.
+45. Empty library: empty state centered, one primary action, no header Add button; toolbar shows
+    All format chip, Select all toggles to Clear selection, no footer count when unfiltered.
+46. Main grid at 906×508: bottom padding and visible scrollbar; 6th book scrolls into view.
+
 ## Known limits
 
 - PDF covers are placeholders; title, author, subject/keywords tags and creation year are read from PDFs.
@@ -251,9 +268,14 @@ docs/plans/       the product and implementation plan behind this release
   library pays a one-time decode cost per cover.
 - Bibliographic fetches are paced to respect source rate limits, so a bulk review of many
   books takes several seconds per book (progress is visible in the dialog and Activity).
-- Metadata sources are Google Books and Open Library. Calibre's Amazon and Edelweiss sources
-  are not included because they require a browser/anti-bot worker; multi-author values are
-  stored as calibre's display string (`A & B`).
+- Metadata sources are Google Books, Open Library and Internet Archive. Calibre's Amazon and
+  Edelweiss sources are not included because they require a browser/anti-bot worker; multi-author
+  values are stored as calibre's display string (`A & B`) and a book has one language value.
+- Fetch metadata lists the top 10 ranked candidates and up to 5 cover options; the cover picker
+  loads provider thumbnails directly (https images), and tag subjects are split on commas/semicolons
+  into individual tags with a 15-tag cap.
+- Google Books' anonymous daily quota can be exhausted; set a Google Books API key in Settings →
+  General → Metadata sources (or rely on Open Library and Internet Archive).
 - Convert for Kindle is a minimal EPUB→MOBI6 writer (text and images; no CSS, no navigation TOC).
 - Watch folders are polled every 5 seconds while the app is open (no background service).
 - USB send looks for a mounted Kindle volume (a `documents` folder plus a `system` folder or

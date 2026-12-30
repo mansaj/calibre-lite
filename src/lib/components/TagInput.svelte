@@ -4,7 +4,8 @@
   let {
     tags = $bindable<string[]>([]),
     label = "Tags",
-  }: { tags?: string[]; label?: string } = $props();
+    showLabel = true,
+  }: { tags?: string[]; label?: string; showLabel?: boolean } = $props();
 
   let draft = $state("");
 
@@ -39,7 +40,7 @@
 </script>
 
 <label class="field">
-  <span class="field-label">{label}</span>
+  {#if showLabel}<span class="field-label">{label}</span>{/if}
   <span class="tags-input">
     {#each tags as tag (tag)}
       <span class="tag">
