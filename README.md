@@ -12,9 +12,11 @@ What it does, and nothing else:
   cover and metadata).
 - **Search** by title and author; **double-click** a book to open it in the OS default reader
   app.
-- **Metadata fetch with covers**: candidates show title, author, year and cover preview;
-  applying can replace the cover (`cover.<ext>`); optional **auto-fetch** fills "Unknown
-  author" books on import.
+- **Metadata workspace**: edit title, author, series + index, tags (chips), year, publisher,
+  language, ISBN, with validation. **Fetch metadata** opens the same dialog as a per-field
+  compare table — tick what to apply (only empty fields are pre-checked) and optionally
+  replace the cover; bulk selection reviews books one at a time (Apply & next / Skip).
+  Optional **auto-fetch** fills empty fields for "Unknown author" imports only.
 - **Import from Calibre**: the first-run screen has two paths — **Import from Calibre** (reads
   `metadata.opf` and `cover.*` from a calibre library folder) or **Start a new library**.
 - **Find duplicates** and merge entries (formats, cover, empty series/tag; merged entries go
@@ -26,8 +28,9 @@ What it does, and nothing else:
   (Keep / Set / Clear) across the selection, and **remove** books — their folders move to
   `.calibre-lite/trash/` inside the library for recovery.
 - **Sort** by title, author, recently added or series; **filter** by format and tag chips
-  (combined with search); a **details panel** shows metadata, each format with its size, and
-  the primary file path.
+  (combined with search); a **details drawer** shows metadata, each format with its size, and
+  the primary file path. Keyboard shortcuts: `/` search, `?` list, `⌘/Ctrl+A` select visible,
+  `⌘/Ctrl+E` edit metadata, `⌘/Ctrl+O` add books, `Esc` closes/clears.
 - **Edit** title, author, series and a tag; **Fetch metadata** from Open Library with a
   Google Books fallback.
 - **Send to Kindle** over your own SMTP account: EPUB, PDF, DOCX and TXT only, with the
@@ -163,10 +166,23 @@ docs/plans/       the product and implementation plan behind this release
     Edit that book's title, restart the app: the edited title is kept.
 18. Select a book → Convert for Kindle (MOBI) → a MOBI badge appears; Send via USB copies the
     file to a mounted Kindle's `documents` folder (or reports that no Kindle is connected).
+19. Launch: app bar shows wordmark, search with `/` hint, **Add books** split menu and the
+    overflow menu (Find duplicates, Settings); the grid has 2:3 covers, skeleton load, hover
+    quick actions; selecting one book shows the details drawer, selecting two hides it.
+20. Every dialog moves focus inside, traps Tab, closes on Esc and returns focus; a failed save
+    keeps the typed values and shows a dismissible error alert; success shows a 4 s toast.
+21. Edit metadata: add/remove tag chips, set series index/year/publisher/language/ISBN, clear a
+    field (sends null), invalid year shows an inline error; Save sends only changed fields.
+22. Fetch metadata: suggestion rows show Current vs Suggested; only empty fields are pre-checked;
+    untick one field + untick Replace cover → only the rest applies. Select 2+ books → Fetch
+    metadata → review queue with Apply & next / Skip and a final Applied/skipped toast.
+23. Old 0.3.x library with a single `tag` opens with it as the first tag chip; the sidecar is
+    rewritten with `tags` on the next save. Keyboard pass: `?` sheet, Ctrl/Cmd+A, Ctrl/Cmd+E,
+    `/` search focus, Esc closes dialog before clearing selection.
 
 ## Known limits
 
-- PDF covers are placeholders; only embedded title/author are read from PDFs.
+- PDF covers are placeholders; title, author, subject/keywords tags and creation year are read from PDFs.
 - No format conversion: files are stored and sent as-is. Amazon's Send to Kindle accepts
   EPUB, PDF, DOCX and TXT directly.
 - Unsigned installers.

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0 — 2026-12-29 Studio UI and Metadata Workspace
+
+- **New look, same library**: token-based design system (light + dark) with bundled Lora/Raleway fonts, one app bar (wordmark, `/` search, **Add books** split menu, overflow menu), a single contextual toolbar, 2:3 card grid with hover quick actions, a details drawer shown only for a single selected book, toast success notices and persistent dismissible error alerts, skeleton loading, and a restyled two-path first-run screen.
+- **Accessible dialogs everywhere**: one `Dialog` primitive with focus move/trap, Escape close, focus return, `aria-modal`; Settings now has General + Kindle tabs; keyboard shortcuts (`/`, `Esc`, `⌘/Ctrl+A`, `⌘/Ctrl+E`, `⌘/Ctrl+O`, `?`).
+- **Richer book metadata**: `tags` list (migrating the old single tag), series index, year, publisher, language and ISBN; EPUB/DOCX/PDF/calibre import and Open Library/Google Books suggestions fill the new fields; the index cache is rebuilt transparently on schema change.
+- **Metadata workspace**: one dialog for editing all fields with validation, tag chips and unsaved-change guard; **Suggestions** shows a per-field compare table (current vs suggested) with opt-in checkboxes — only empty fields are pre-checked — plus an opt-in cover row; Apply sends only the ticked fields.
+- **Bulk metadata review**: select several books → Fetch metadata walks the selection with "Metadata review · n of m", Apply & next / Skip / Stop; auto-fetch on import now fills empty fields only.
+- Window minimum size 900×600; installers remain under 25 MB.
+
 ## 0.3.3 — 2026-12-29
 
 Review follow-up fixes.
