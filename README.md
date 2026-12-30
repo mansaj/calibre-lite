@@ -58,8 +58,16 @@ your app launcher or run `calibre-lite`.
 
 **Debian/Ubuntu**: `sudo apt install ./Calibre.Lite_0.2.0_amd64.deb`
 **Fedora/openSUSE**: `sudo rpm -i Calibre.Lite-0.2.0-1.x86_64.rpm`
-**macOS** (Apple Silicon): open the `.dmg`, drag to Applications; unsigned, so right-click → Open
-the first time.
+**macOS** (Apple Silicon): open the `.dmg`, drag **Calibre Lite** to Applications. Builds are
+unsigned/not notarized yet, so macOS quarantines the download. After the first launch is blocked
+("damaged" or "cannot be verified"), clear the quarantine flag once:
+
+```bash
+xattr -cr "/Applications/Calibre Lite.app"
+open "/Applications/Calibre Lite.app"
+```
+
+Then click **Open** if macOS still asks. (Remove and re-run this after installing a new `.dmg`.)
 **Windows**: run the `.msi` or the `setup.exe`.
 
 ## Development
