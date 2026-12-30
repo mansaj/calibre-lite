@@ -1,5 +1,6 @@
 // The Lucide icons this app uses, imported by name so they tree-shake.
 import {
+  Activity,
   AlertCircle,
   ArrowUpDown,
   BookOpen,
@@ -11,6 +12,7 @@ import {
   Info,
   Keyboard,
   Library,
+  Loader2,
   Pencil,
   Plus,
   RefreshCw,
@@ -23,6 +25,7 @@ import {
 } from "lucide-svelte";
 
 export const ICONS = {
+  activity: Activity,
   alert: AlertCircle,
   sort: ArrowUpDown,
   open: BookOpen,
@@ -34,6 +37,7 @@ export const ICONS = {
   info: Info,
   keyboard: Keyboard,
   library: Library,
+  spinner: Loader2,
   edit: Pencil,
   plus: Plus,
   refresh: RefreshCw,

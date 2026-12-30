@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { searchTips } from "../search";
   import Dialog from "./Dialog.svelte";
 
   let { onclose }: { onclose: () => void } = $props();
@@ -17,6 +18,13 @@
     {#each shortcuts as [keys, description]}
       <dt><kbd>{keys}</kbd></dt>
       <dd>{description}</dd>
+    {/each}
+  </dl>
+  <h3 class="form-section-title">Search tips</h3>
+  <dl class="shortcut-list">
+    {#each searchTips() as tip}
+      <dt><kbd>{tip.example}</kbd></dt>
+      <dd>{tip.note}</dd>
     {/each}
   </dl>
 </Dialog>

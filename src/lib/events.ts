@@ -32,3 +32,16 @@ export async function onLibraryChanged(
     return () => {};
   }
 }
+
+// Subscribe to watch-folder errors pushed by the poller.
+export async function onWatchError(
+  callback: (message: string) => void,
+): Promise<UnlistenFn> {
+  try {
+    return await listen<string>("watch-error", (event) => {
+      callback(String(event.payload ?? ""));
+    });
+  } catch {
+    return () => {};
+  }
+}

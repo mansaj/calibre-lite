@@ -15,8 +15,8 @@
   <input
     bind:this={input}
     type="search"
-    placeholder="Search title or author"
-    aria-label="Search title or author"
+    placeholder="Search title, author, tags, series, ISBN…"
+    aria-label="Search title, author, tags, series, ISBN"
     bind:value={query}
   />
   {#if query === ""}

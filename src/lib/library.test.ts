@@ -6,11 +6,18 @@ function book(
   id: string,
   title: string,
   author: string,
-  opts: { series?: string; tags?: string[]; added?: string; exts?: string[] } = {},
+  opts: { series?: string; series_index?: number; tags?: string[]; year?: number; added?: string; exts?: string[] } = {},
 ): Book {
   return {
     id,
-    meta: { title, author, series: opts.series ?? null, tags: opts.tags ?? [] },
+    meta: {
+      title,
+      author,
+      series: opts.series ?? null,
+      series_index: opts.series_index,
+      tags: opts.tags ?? [],
+      year: opts.year,
+    },
     formats: (opts.exts ?? ["epub"]).map((ext) => ({ ext, filename: `${id}.${ext}`, bytes: 1024 })),
     added_at: opts.added ?? "2026-01-01T00:00:00Z",
   };
@@ -43,6 +50,7 @@ const view = (over: Partial<Parameters<typeof applyView>[1]> = {}) => ({
   query: "",
   formats: [],
   tags: [],
+  series: [],
   sort: "title" as const,
   dir: "asc" as const,
   ...over,
@@ -76,10 +84,11 @@ describe("availableFacets", () => {
     const facets = availableFacets(all);
     expect(facets.formats).toEqual(["epub", "pdf", "txt", "mobi"]);
     expect(facets.tags).toEqual(["fantasy", "sci-fi"]);
+    expect(facets.series).toEqual(["Saga"]);
   });
 
   it("returns empty arrays for an empty library", () => {
-    expect(availableFacets([])).toEqual({ formats: [], tags: [] });
+    expect(availableFacets([])).toEqual({ formats: [], tags: [], series: [] });
   });
 });
 
@@ -112,6 +121,56 @@ describe("applyView", () => {
 
   it("returns an empty list when nothing matches", () => {
     expect(applyView(all, view({ query: "zzz" }))).toEqual([]);
+  });
+});
+
+describe("year sort, series index and series filter", () => {
+  const s1 = book("s1", "Saga One", "Ada", { series: "Saga", series_index: 1, year: 2001 });
+  const s2 = book("s2", "Saga Two", "Ada", { series: "Saga", series_index: 2, year: 1999 });
+  const s0 = book("s0", "Saga Undated", "Ada", { series: "Saga", year: 2010 });
+  const sx = book("sx", "Other Series", "Ada", { series: "Dune", series_index: 1 });
+  const none = book("sn", "Standalone", "Ada", { year: 2005 });
+
+  it("sorts by year with missing years last in both directions", () => {
+    expect(sortBooks([none, sx, s2, s1, s0], "year", "asc").map((b) => b.id)).toEqual([
+      "s2",
+      "s1",
+      "sn",
+      "s0",
+      "sx",
+    ]);
+    expect(sortBooks([none, sx, s2, s1, s0], "year", "desc").map((b) => b.id)).toEqual([
+      "s0",
+      "sn",
+      "s1",
+      "s2",
+      "sx",
+    ]);
+  });
+
+  it("orders series by name then index, missing index last within a series", () => {
+    expect(sortBooks([s2, s0, sx, s1], "series", "asc").map((b) => b.id)).toEqual([
+      "sx",
+      "s1",
+      "s2",
+      "s0",
+    ]);
+    expect(sortBooks([s2, s0, sx, s1], "series", "desc").map((b) => b.id)).toEqual([
+      "s2",
+      "s1",
+      "s0",
+      "sx",
+    ]);
+  });
+
+  it("filters by series and combines with tag filters", () => {
+    const tagged = { ...s1, meta: { ...s1.meta, tags: ["sci-fi"] } };
+    const all = [tagged, s2, sx];
+    expect(applyView(all, view({ series: ["Saga"] })).map((b) => b.id)).toEqual(["s1", "s2"]);
+    expect(
+      applyView(all, view({ series: ["Saga"], tags: ["sci-fi"] })).map((b) => b.id),
+    ).toEqual(["s1"]);
+    expect(applyView(all, view({ series: ["Missing"] }))).toEqual([]);
   });
 });
 

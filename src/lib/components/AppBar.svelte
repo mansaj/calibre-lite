@@ -5,20 +5,30 @@
   let {
     query = $bindable(""),
     showActions = false,
+    busy = false,
+    activityCount = 0,
+    activityRunning = false,
     onaddfiles,
     onaddfolder,
     oncalibre,
     onduplicates,
     onsettings,
+    ontrash,
+    onactivity,
     searchbar = $bindable(),
   }: {
     query?: string;
     showActions?: boolean;
+    busy?: boolean;
+    activityCount?: number;
+    activityRunning?: boolean;
     onaddfiles: () => void;
     onaddfolder: () => void;
     oncalibre: () => void;
     onduplicates: () => void;
     onsettings: () => void;
+    ontrash: () => void;
+    onactivity: () => void;
     searchbar?: SearchBar | undefined;
   } = $props();
 
@@ -38,16 +48,35 @@
     <SearchBar bind:query bind:this={searchbar} />
     <div class="appbar-actions">
       <button
+        class="icon-btn activity-button {activityRunning ? 'is-running' : ''}"
+        aria-label={activityCount > 0 ? `Activity, ${activityCount} background job${activityCount === 1 ? "" : "s"}` : "Activity"}
+        aria-expanded={false}
+        onclick={onactivity}
+      >
+        <span class="icon-wrap">
+          <Icon name={activityRunning ? "spinner" : "activity"} size={18} />
+          {#if activityRunning}<span class="spin-ring" aria-hidden="true"></span>{/if}
+        </span>
+        {#if activityCount > 0}
+          <span class="activity-badge" aria-hidden="true">{activityCount}</span>
+        {/if}
+      </button>
+      <button
         class="primary"
         aria-haspopup="menu"
         aria-expanded={addOpen}
+        disabled={busy}
         onclick={(e) => {
           e.stopPropagation();
           addOpen = !addOpen;
           moreOpen = false;
         }}
       >
-        <span class="btn-icon-label"><Icon name="plus" size={16} /> Add books <Icon name="chevron" size={14} /></span>
+        <span class="btn-icon-label">
+          <Icon name={busy ? "spinner" : "plus"} size={16} />
+          {busy ? "Working…" : "Add books"}
+          {#if !busy}<Icon name="chevron" size={14} />{/if}
+        </span>
       </button>
       <button
         class="icon-btn"
@@ -65,13 +94,13 @@
       {#if addOpen}
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div class="menu" role="menu" onclick={(e) => e.stopPropagation()}>
-          <button role="menuitem" onclick={() => pick(onaddfiles)}>
+          <button role="menuitem" disabled={busy} onclick={() => pick(onaddfiles)}>
             <Icon name="folder" size={15} /> Files…
           </button>
-          <button role="menuitem" onclick={() => pick(onaddfolder)}>
+          <button role="menuitem" disabled={busy} onclick={() => pick(onaddfolder)}>
             <Icon name="folder" size={15} /> Folder…
           </button>
-          <button role="menuitem" onclick={() => pick(oncalibre)}>
+          <button role="menuitem" disabled={busy} onclick={() => pick(oncalibre)}>
             <Icon name="download" size={15} /> From Calibre…
           </button>
         </div>
@@ -79,6 +108,9 @@
       {#if moreOpen}
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div class="menu" role="menu" onclick={(e) => e.stopPropagation()}>
+          <button role="menuitem" onclick={() => pick(ontrash)}>
+            <Icon name="trash" size={15} /> Trash…
+          </button>
           <button role="menuitem" onclick={() => pick(onduplicates)}>
             <Icon name="search" size={15} /> Find duplicates
           </button>

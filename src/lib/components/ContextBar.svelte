@@ -12,6 +12,8 @@
     tags = [],
     selectedFormats = $bindable<string[]>([]),
     selectedTags = $bindable<string[]>([]),
+    series = [],
+    selectedSeries = $bindable<string[]>([]),
     onedit,
     onfetch,
     onsend,
@@ -28,6 +30,8 @@
     tags?: string[];
     selectedFormats?: string[];
     selectedTags?: string[];
+    series?: string[];
+    selectedSeries?: string[];
     onedit: () => void;
     onfetch: () => void;
     onsend: () => void;
@@ -57,6 +61,7 @@
         <option value="author">Author</option>
         <option value="added">Recently added</option>
         <option value="series">Series</option>
+        <option value="year">Year</option>
       </select>
     </label>
     <button class="icon-btn" aria-label="Toggle sort direction" onclick={() => (dir = dir === "asc" ? "desc" : "asc")}>
@@ -90,12 +95,26 @@
         {/each}
       </div>
     {/if}
-    {#if selectedFormats.length > 0 || selectedTags.length > 0}
+    {#if series.length > 0}
+      <div class="filter-group" role="group" aria-label="Filter by series">
+        {#each series as item (item)}
+          <button
+            class="chip"
+            aria-pressed={selectedSeries.includes(item)}
+            onclick={() => (selectedSeries = toggle(selectedSeries, item))}
+          >
+            {item}
+          </button>
+        {/each}
+      </div>
+    {/if}
+    {#if selectedFormats.length > 0 || selectedTags.length > 0 || selectedSeries.length > 0}
       <button
         class="ghost"
         onclick={() => {
           selectedFormats = [];
           selectedTags = [];
+          selectedSeries = [];
         }}>Clear filters</button
       >
     {/if}

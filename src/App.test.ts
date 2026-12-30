@@ -6,6 +6,8 @@ import * as api from "./lib/api";
 import * as dialog from "./lib/dialog";
 import * as events from "./lib/events";
 import type { Book, KindleSettingsView } from "./lib/filter";
+import { resetActivity } from "./lib/activity.svelte";
+import { clearToasts } from "./lib/toast.svelte";
 
 vi.mock("./lib/api", () => ({
   getLibraryPath: vi.fn(),
@@ -28,7 +30,10 @@ vi.mock("./lib/api", () => ({
   sendToKindleUsb: vi.fn(),
   convertToKindle: vi.fn(),
   fetchMetadata: vi.fn(),
-  coverDataUrl: vi.fn(),
+  coverThumbUrl: vi.fn(),
+  listTrash: vi.fn(),
+  restoreTrash: vi.fn(),
+  emptyTrash: vi.fn(),
   getKindleSettings: vi.fn(),
   saveKindleSettings: vi.fn(),
   testSmtp: vi.fn(),
@@ -43,6 +48,7 @@ vi.mock("./lib/dialog", () => ({
 vi.mock("./lib/events", () => ({
   onFileDrop: vi.fn(),
   onLibraryChanged: vi.fn(),
+  onWatchError: vi.fn(),
 }));
 
 const book: Book = {
@@ -68,10 +74,13 @@ const emptySettings: KindleSettingsView = {
 };
 
 beforeEach(() => {
-  vi.clearAllMocks();
-  vi.mocked(api.coverDataUrl).mockResolvedValue(null);
+  vi.resetAllMocks();
+  resetActivity();
+  clearToasts();
+  vi.mocked(api.coverThumbUrl).mockResolvedValue(null);
   vi.mocked(events.onFileDrop).mockResolvedValue(() => {});
   vi.mocked(events.onLibraryChanged).mockResolvedValue(() => {});
+  vi.mocked(events.onWatchError).mockResolvedValue(() => {});
   vi.mocked(api.getSettings).mockResolvedValue({
     auto_fetch_metadata: false,
     watch_folder: null,
@@ -122,7 +131,7 @@ describe("App", () => {
     render(App);
     await waitFor(() => expect(screen.getAllByTestId("book-card")).toHaveLength(2));
 
-    await fireEvent.input(screen.getByLabelText("Search title or author"), {
+    await fireEvent.input(screen.getByLabelText("Search title, author, tags, series, ISBN"), {
       target: { value: "mind" },
     });
     await waitFor(() => expect(screen.getAllByTestId("book-card")).toHaveLength(1));
@@ -352,7 +361,7 @@ describe("Library essentials", () => {
 
   it("selects all visible books only, and Esc clears the selection", async () => {
     await renderWith([twoFormat, other]);
-    await fireEvent.input(screen.getByLabelText("Search title or author"), {
+    await fireEvent.input(screen.getByLabelText("Search title, author, tags, series, ISBN"), {
       target: { value: "mind" },
     });
     await waitFor(() => expect(screen.getAllByTestId("book-card")).toHaveLength(1));
@@ -381,7 +390,7 @@ describe("Library essentials", () => {
     await waitFor(() => expect(api.deleteBooks).toHaveBeenCalledWith(["book-1"]));
     await waitFor(() => expect(screen.getAllByTestId("book-card")).toHaveLength(1));
     await waitFor(() =>
-      expect(screen.getByText(/Removed 1 book to the library trash/)).toBeTruthy(),
+      expect(screen.getByText(/Removed 1 book to Trash/)).toBeTruthy(),
     );
     expect(screen.queryByTestId("selected-count")).toBeNull();
   });
@@ -440,7 +449,7 @@ describe("Library essentials", () => {
     expect(screen.getByText("No books match the current filters.")).toBeTruthy();
 
     const noResults = screen.getByTestId("no-results");
-    await fireEvent.click(within(noResults).getByText("Clear filters"));
+    await fireEvent.click(within(noResults).getByText("Clear search and filters"));
     await waitFor(() => expect(screen.getAllByTestId("book-card")).toHaveLength(2));
   });
 
@@ -776,7 +785,7 @@ describe("v0.4 studio", () => {
     await renderWith([bookOne, bookTwo]);
 
     await fireEvent.keyDown(window, { key: "/" });
-    expect(document.activeElement).toBe(screen.getByLabelText("Search title or author"));
+    expect(document.activeElement).toBe(screen.getByLabelText("Search title, author, tags, series, ISBN"));
     (document.activeElement as HTMLElement).blur();
 
     await fireEvent.keyDown(window, { key: "?" });
@@ -838,5 +847,208 @@ describe("v0.4 studio", () => {
     await fireEvent.click(within(second).getByText("Skip"));
     await waitFor(() => expect(screen.getByText("Applied to 1 book, skipped 1.")).toBeTruthy());
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
+describe("v0.5 background jobs, trash and search", () => {
+  const bookOne: Book = {
+    id: "book-1",
+    meta: { title: "Book One", author: "Ada Author" },
+    formats: [{ ext: "epub", filename: "one.epub", bytes: 10 }],
+    added_at: "2026-12-29T00:00:00Z",
+  };
+  const unknownBook: Book = {
+    id: "book-2",
+    meta: { title: "Plain Import", author: "Unknown author" },
+    formats: [{ ext: "epub", filename: "plain.epub", bytes: 12 }],
+    added_at: "2026-12-29T00:00:00Z",
+  };
+
+  async function renderWith(list: Book[]) {
+    vi.mocked(api.getLibraryPath).mockResolvedValue("/home/reader/books");
+    vi.mocked(api.listBooks).mockResolvedValue(list);
+    render(App);
+    await waitFor(() => expect(screen.getAllByTestId("book-card")).toHaveLength(list.length));
+  }
+
+  it("shows a blocking import overlay and ignores a second import start", async () => {
+    vi.mocked(api.getLibraryPath).mockResolvedValue("/home/reader/books");
+    vi.mocked(api.listBooks).mockResolvedValue([]);
+    vi.mocked(dialog.pickFiles).mockResolvedValue(["/tmp/a.epub"]);
+    let finish!: (value: { books: Book[]; auto_fetched: number }) => void;
+    vi.mocked(api.importFiles).mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    render(App);
+    await waitFor(() => expect(screen.getByTestId("empty-state")).toBeTruthy());
+    await fireEvent.click(screen.getByText("Import books"));
+
+    const overlay = await waitFor(() => screen.getByTestId("import-overlay"));
+    expect(overlay.textContent).toContain("Importing 1 file…");
+    const addButton = screen.getByRole("button", { name: /Working…/ }) as HTMLButtonElement;
+    expect(addButton.disabled).toBe(true);
+    // Clicking the import button again while the first import is running is a no-op.
+    await fireEvent.click(screen.getByText("Import books"));
+    expect(dialog.pickFiles).toHaveBeenCalledTimes(1);
+    expect(api.importFiles).toHaveBeenCalledTimes(1);
+
+    finish({ books: [bookOne], auto_fetched: 0 });
+    await waitFor(() => expect(screen.getByTestId("book-card")).toBeTruthy());
+    expect(screen.queryByTestId("import-overlay")).toBeNull();
+  });
+
+  it("runs auto-fetch as a visible background job with progress and errors", async () => {
+    vi.mocked(api.getSettings).mockResolvedValue({ auto_fetch_metadata: true, watch_folder: null });
+    vi.mocked(api.getLibraryPath).mockResolvedValue("/home/reader/books");
+    vi.mocked(api.listBooks)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([unknownBook]);
+    vi.mocked(dialog.pickFiles).mockResolvedValue(["/tmp/plain.epub"]);
+    vi.mocked(api.importFiles).mockResolvedValue({ books: [unknownBook], auto_fetched: 0 });
+    vi.mocked(api.fetchMetadata)
+      .mockResolvedValueOnce([
+        {
+          title: "Plain Import",
+          author: "Ada Author",
+          year: 1921,
+          source: "openlibrary",
+          publisher: "Acme Press",
+          cover_url: "https://example.test/c.jpg",
+        },
+      ])
+      .mockRejectedValueOnce(new Error("Open Library is rate limiting requests"));
+    vi.mocked(api.updateBook).mockResolvedValue({
+      ...unknownBook,
+      meta: { ...unknownBook.meta, author: "Ada Author", year: 1921, publisher: "Acme Press" },
+    });
+    vi.mocked(api.applyCoverUrl).mockResolvedValue({
+      book: unknownBook,
+      cover_applied: false,
+      cover_error: null,
+    });
+    vi.mocked(events.onFileDrop).mockImplementation(async (cb) => {
+      (globalThis as { __drop?: (p: string[]) => void }).__drop = cb;
+      return () => {};
+    });
+
+    render(App);
+    await waitFor(() => expect(screen.getByTestId("empty-state")).toBeTruthy());
+    await fireEvent.click(screen.getByText("Import books"));
+    await waitFor(() => expect(api.fetchMetadata).toHaveBeenCalledWith("book-2"));
+
+    await fireEvent.click(screen.getByRole("button", { name: /Activity/ }));
+    const panel = await waitFor(() => screen.getByTestId("activity-panel"));
+    await waitFor(() => expect(within(panel).getByText(/Filled 1 of 1 book/)).toBeTruthy());
+    expect(within(panel).getByText("Auto-fetching metadata")).toBeTruthy();
+    expect(api.updateBook).toHaveBeenCalledWith("book-2", {
+      author: "Ada Author",
+      year: 1921,
+      publisher: "Acme Press",
+    });
+  });
+
+  it("reports a failed auto-fetch item in the Activity panel", async () => {
+    vi.mocked(api.getSettings).mockResolvedValue({ auto_fetch_metadata: true, watch_folder: null });
+    vi.mocked(api.getLibraryPath).mockResolvedValue("/home/reader/books");
+    vi.mocked(api.listBooks).mockResolvedValue([]);
+    vi.mocked(dialog.pickFiles).mockResolvedValue(["/tmp/plain.epub"]);
+    vi.mocked(api.importFiles).mockResolvedValue({ books: [unknownBook], auto_fetched: 0 });
+    vi.mocked(api.fetchMetadata).mockRejectedValue(
+      new Error("Open Library is rate limiting requests"),
+    );
+
+    render(App);
+    await waitFor(() => expect(screen.getByTestId("empty-state")).toBeTruthy());
+    await fireEvent.click(screen.getByText("Import books"));
+    await fireEvent.click(screen.getByRole("button", { name: /Activity/ }));
+    const panel = await waitFor(() => screen.getByTestId("activity-panel"));
+    await waitFor(() =>
+      expect(within(panel).getByText(/rate limiting requests/)).toBeTruthy(),
+    );
+    expect(within(panel).getByText("Needs attention")).toBeTruthy();
+  });
+
+  it("shows watch-folder imports and deduplicates repeated watch errors", async () => {
+    let changed!: (payload: unknown) => void;
+    let failed!: (message: string) => void;
+    vi.mocked(events.onLibraryChanged).mockImplementation(async (cb) => {
+      changed = cb;
+      return () => {};
+    });
+    vi.mocked(events.onWatchError).mockImplementation(async (cb) => {
+      failed = cb;
+      return () => {};
+    });
+    await renderWith([bookOne]);
+
+    changed([bookOne, unknownBook]);
+    await waitFor(() =>
+      expect(screen.getByText(/Watch folder imported 1 book/)).toBeTruthy(),
+    );
+    failed("could not read metadata: bad.epub");
+    failed("could not read metadata: bad.epub");
+    await fireEvent.click(screen.getByRole("button", { name: /Activity/ }));
+    const panel = await waitFor(() => screen.getByTestId("activity-panel"));
+    expect(within(panel).getByText("Watch folder import")).toBeTruthy();
+    expect(within(panel).getByText(/Plain Import/)).toBeTruthy();
+    expect(within(panel).getByText("Watch folder import failed")).toBeTruthy();
+    expect(within(panel).getByText(/could not read metadata: bad\.epub/)).toBeTruthy();
+    expect(within(panel).getByText(/Still failing/)).toBeTruthy();
+  });
+
+  it("restores a book from Trash and permanently empties Trash after confirmation", async () => {
+    const entry = {
+      entry: "book-1-1700000000",
+      book_id: "book-1",
+      title: "Book One",
+      author: "Ada Author",
+      formats: ["epub"],
+      bytes: 1024,
+      trashed_at: 1700000000,
+      reason: "removed",
+    };
+    vi.mocked(api.getLibraryPath).mockResolvedValue("/home/reader/books");
+    vi.mocked(api.listBooks).mockResolvedValue([]);
+    vi.mocked(api.listTrash)
+      .mockResolvedValueOnce([entry])
+      .mockResolvedValueOnce([entry]);
+    vi.mocked(api.restoreTrash).mockResolvedValue([bookOne]);
+    vi.mocked(api.emptyTrash).mockResolvedValue(1);
+    render(App);
+    await waitFor(() => expect(screen.getByTestId("empty-state")).toBeTruthy());
+
+    await fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Trash…" }));
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: "Trash" }));
+    await waitFor(() => expect(within(sheet).getByText("Book One")).toBeTruthy());
+    await fireEvent.click(within(sheet).getByTestId("trash-restore"));
+    await waitFor(() => expect(api.restoreTrash).toHaveBeenCalledWith(entry.entry));
+    await waitFor(() => expect(screen.getByTestId("book-card")).toBeTruthy());
+    await waitFor(() => expect(within(sheet).getByTestId("trash-empty-state")).toBeTruthy());
+
+    // Reopen with one entry and empty Trash through the confirmation step.
+    await fireEvent.click(within(sheet).getByText("Close"));
+    await fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Trash…" }));
+    const sheet2 = await waitFor(() => screen.getByRole("dialog", { name: "Trash" }));
+    await fireEvent.click(within(sheet2).getByTestId("trash-empty"));
+    expect(within(sheet2).getByTestId("trash-confirm").textContent).toContain("Permanently delete 1 item");
+    await fireEvent.click(within(sheet2).getByText("Delete permanently"));
+    await waitFor(() => expect(api.emptyTrash).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(within(sheet2).getByTestId("trash-empty-state")).toBeTruthy());
+  });
+
+  it("filters with search operators from the search box", async () => {
+    await renderWith([bookOne, unknownBook]);
+    const search = screen.getByLabelText("Search title, author, tags, series, ISBN");
+    await fireEvent.input(search, { target: { value: "is:no-cover" } });
+    await waitFor(() => expect(screen.getAllByTestId("book-card")).toHaveLength(2));
+    await fireEvent.input(search, { target: { value: "author:ada" } });
+    await waitFor(() => expect(screen.getAllByTestId("book-card")).toHaveLength(1));
+    expect(screen.getByText("Book One")).toBeTruthy();
+    await fireEvent.input(search, { target: { value: "zzz" } });
+    await waitFor(() => expect(screen.getByTestId("no-results").textContent).toContain("zzz"));
   });
 });

@@ -16,7 +16,23 @@ What it does, and nothing else:
   language, ISBN, with validation. **Fetch metadata** opens the same dialog as a per-field
   compare table — tick what to apply (only empty fields are pre-checked) and optionally
   replace the cover; bulk selection reviews books one at a time (Apply & next / Skip).
-  Optional **auto-fetch** fills empty fields for "Unknown author" imports only.
+  Optional **auto-fetch** fills empty fields for "Unknown author" imports only, as a
+  background job with live progress and per-book errors in the **Activity** panel.
+  Open Library requests are paced (~1/s per host) and retry 429/503 with backoff so fetches
+  do not get rate-limited; Google Books is only queried when Open Library is empty.
+- **Activity panel** (app bar icon + badge): import, watch-folder and auto-fetch jobs with
+  progress bars, current title, error lists and a Clear finished action; watch-folder poll
+  failures are reported and deduplicated. Imports show a blocking overlay and cannot be
+  started twice.
+- **Fast on big libraries**: covers are served as cached 480 px JPEG thumbnails; the grid
+  renders 60-card batches with "Show more books" and a "Showing X of Y" count.
+- **Trash view**: overflow menu → Trash… lists removed books and merged duplicates, lets you
+  restore a book (or restore under a free id) and permanently empty Trash after a confirmation.
+- **Search & sort**: plain search matches all metadata fields; operators `title:`, `author:`,
+  `series:`, `tag:`, `publisher:`, `language:`, `isbn:`, `year:`, `format:` and gap filters
+  `is:no-cover`, `is:no-year`, `is:unknown-author`, `is:no-tags`, `is:no-series`, `is:no-isbn`
+  (quote values with spaces). Sort by Year and by Series index; filter by Format, Tag and
+  Series chips.
 - **Import from Calibre**: the first-run screen has two paths — **Import from Calibre** (reads
   `metadata.opf` and `cover.*` from a calibre library folder) or **Start a new library**.
 - **Find duplicates** and merge entries (formats, cover, empty series/tag; merged entries go
@@ -179,6 +195,25 @@ docs/plans/       the product and implementation plan behind this release
 23. Old 0.3.x library with a single `tag` opens with it as the first tag chip; the sidecar is
     rewritten with `tags` on the next save. Keyboard pass: `?` sheet, Ctrl/Cmd+A, Ctrl/Cmd+E,
     `/` search focus, Esc closes dialog before clearing selection.
+24. Import a large EPUB: a blocking “Importing…” overlay appears, Add books shows Working… and
+    is disabled, a second click/drop does nothing; the overlay clears when the import ends.
+25. Settings → auto-fetch on; import a PDF with unknown author: the book appears immediately
+    and the Activity panel shows “Auto-fetching metadata” with a progress bar, the current
+    title and a final “Filled 1 of 1 book” summary; failures list the book and reason under
+    “Needs attention”. Backend auto-fetch tests confirm imports never fetch inline.
+26. Watch folder: drop an EPUB into the watched folder → Activity shows “Watch folder import”
+    with the title; move a corrupt file in → “Watch folder import failed” with the error and
+    “Still failing” on repeat (one deduplicated job, not a new job every 5 s).
+27. Search tips: `tag:fiction`, `series:dune`, `author:"Ada Author"`, `year:1965`,
+    `format:epub`, `is:no-cover`; plain terms hit title/author/tags/series/publisher/ISBN.
+    Series chips filter; Sort → Year and Sort → Series (#1 before #2, missing last).
+28. Cover thumbnails: `.calibre-lite/thumbs/` fills with small JPEGs on first view; second
+    launch is fast; a 150-book view shows 60 cards and “Showing 60 of 150”, Show more loads 60
+    more; changing the search resets to 60.
+29. Remove a book → toast “Removed 1 book to Trash.” → More actions → Trash… → Restore puts
+    it back; Trash… → Empty trash… asks “Permanently delete N items?” before deleting.
+30. Fetch several books in a row quickly: pauses between requests, transient 429s retry
+    automatically, and a lasting limit shows “rate limiting requests; try again in a moment”.
 
 ## Known limits
 
@@ -186,8 +221,12 @@ docs/plans/       the product and implementation plan behind this release
 - No format conversion: files are stored and sent as-is. Amazon's Send to Kindle accepts
   EPUB, PDF, DOCX and TXT directly.
 - Unsigned installers.
-- Removed or merged books stay in `<library>/.calibre-lite/trash/<id>-<time>/` until you delete
-  them by hand; there is no empty-trash button yet.
+- Removed or merged books stay in `<library>/.calibre-lite/trash/` until you restore them or
+  empty Trash from the Trash dialog (permanent deletion requires confirmation).
+- Thumbnails are generated lazily on first view and cached; the very first view of a large
+  library pays a one-time decode cost per cover.
+- Bibliographic fetches are paced to respect Open Library rate limits, so a bulk review of
+  many books takes several seconds per book (progress is visible in the dialog and Activity).
 - Convert for Kindle is a minimal EPUB→MOBI6 writer (text and images; no CSS, no navigation TOC).
 - Watch folders are polled every 5 seconds while the app is open (no background service).
 - USB send looks for a mounted Kindle volume (a `documents` folder plus a `system` folder or

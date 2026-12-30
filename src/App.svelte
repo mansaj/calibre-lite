@@ -1,17 +1,26 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import * as api from "./lib/api";
-  import type {
-    Book,
-    DuplicateGroup,
-    KindleSettings,
-    KindleSettingsView,
-    MetaPatch,
+  import {
+    preferredFormat,
+    type Book,
+    type DuplicateGroup,
+    type KindleSettings,
+    type KindleSettingsView,
+    type MetaPatch,
   } from "./lib/filter";
   import { applyView, availableFacets, type SortDir, type SortKey } from "./lib/library";
   import { pickDirectory, pickFiles } from "./lib/dialog";
-  import { onFileDrop, onLibraryChanged } from "./lib/events";
+  import { onFileDrop, onLibraryChanged, onWatchError } from "./lib/events";
   import { pushToast } from "./lib/toast.svelte";
+  import {
+    addJobError,
+    finishJob,
+    jobs,
+    startJob,
+    updateJob,
+  } from "./lib/activity.svelte";
+  import { needsAutoFetch, runAutoFetch } from "./lib/autofetch";
   import AppBar from "./lib/components/AppBar.svelte";
   import ContextBar from "./lib/components/ContextBar.svelte";
   import BookGrid from "./lib/components/BookGrid.svelte";
@@ -24,6 +33,8 @@
   import BulkEditDialog from "./lib/components/BulkEditDialog.svelte";
   import CalibreImportDialog from "./lib/components/CalibreImportDialog.svelte";
   import ShortcutSheet from "./lib/components/ShortcutSheet.svelte";
+  import ActivityPanel from "./lib/components/ActivityPanel.svelte";
+  import TrashDialog from "./lib/components/TrashDialog.svelte";
   import ToastHost from "./lib/components/ToastHost.svelte";
   import Icon from "./lib/components/Icon.svelte";
   import type SearchBar from "./lib/components/SearchBar.svelte";
@@ -41,12 +52,16 @@
   let query = $state("");
   let loading = $state(true);
   let covers = $state<Record<string, string>>({});
+  let importing = $state<string | null>(null);
+  let showTrash = $state(false);
+  let showActivity = $state(false);
 
   let selected = $state<Set<string>>(new Set());
   let sortKey = $state<SortKey>("title");
   let sortDir = $state<SortDir>("asc");
   let selectedFormats = $state<string[]>([]);
   let selectedTags = $state<string[]>([]);
+  let selectedSeries = $state<string[]>([]);
 
   let metaDialog = $state<MetaDialogState | null>(null);
   let queueStats = $state({ applied: 0, skipped: 0 });
@@ -72,10 +87,15 @@
       query,
       formats: selectedFormats,
       tags: selectedTags,
+      series: selectedSeries,
       sort: sortKey,
       dir: sortDir,
     }),
   );
+  const gridViewKey = $derived(
+    JSON.stringify([query, selectedFormats, selectedTags, selectedSeries, sortKey, sortDir]),
+  );
+  const runningJobs = $derived(jobs.filter((j) => j.status === "running"));
   const selectedBooks = $derived(books.filter((b) => selected.has(b.id)));
   const drawerBook = $derived(selectedBooks.length === 1 ? selectedBooks[0] : null);
   const metaBook = $derived.by(() => {
@@ -97,7 +117,9 @@
       removingIds !== null ||
       bulkEditing ||
       calibreSource !== null ||
-      shortcutsOpen,
+      shortcutsOpen ||
+      showTrash ||
+      importing !== null,
   );
 
   function notify(message: string) {
@@ -112,6 +134,7 @@
     void load();
     let unlistenDrop: (() => void) | undefined;
     let unlistenWatch: (() => void) | undefined;
+    let unlistenWatchError: (() => void) | undefined;
     void onFileDrop((paths) => {
       void importPaths(paths);
     }).then((u) => {
@@ -119,16 +142,43 @@
     });
     void onLibraryChanged((payload) => {
       if (Array.isArray(payload)) {
-        replaceBooks(payload as Book[]);
+        const incoming = payload as Book[];
+        const known = new Set(books.map((b) => b.id));
+        const added = incoming.filter((b) => !known.has(b.id));
+        replaceBooks(incoming);
         void loadCovers();
-        notify("New books arrived from the watch folder.");
+        const jobId = startJob(
+          "watch",
+          "Watch folder import",
+          added.length > 0
+            ? `Imported ${added.length} book${added.length === 1 ? "" : "s"}: ${added
+                .slice(0, 3)
+                .map((b) => b.meta.title)
+                .join(", ")}${added.length > 3 ? "…" : ""}`
+            : "Library refreshed from the watch folder",
+          added.length > 0 ? added.length : null,
+        );
+        updateJob(jobId, { done: added.length });
+        finishJob(jobId);
+        notify(
+          added.length > 0
+            ? `Watch folder imported ${added.length} book${added.length === 1 ? "" : "s"}.`
+            : "New books arrived from the watch folder.",
+        );
+        void maybeAutoFetch(added);
       }
     }).then((u) => {
       unlistenWatch = u;
     });
+    void onWatchError((message) => {
+      recordWatchError(message);
+    }).then((u) => {
+      unlistenWatchError = u;
+    });
     return () => {
       unlistenDrop?.();
       unlistenWatch?.();
+      unlistenWatchError?.();
     };
   });
 
@@ -165,7 +215,7 @@
       while (i < pending.length) {
         const book = pending[i++];
         try {
-          const url = await api.coverDataUrl(book.id);
+          const url = await api.coverThumbUrl(book.id);
           if (url) {
             next[book.id] = url;
           }
@@ -182,7 +232,7 @@
 
   async function refreshCover(id: string) {
     try {
-      const url = await api.coverDataUrl(id);
+      const url = await api.coverThumbUrl(id);
       const next = { ...covers };
       if (url) {
         next[id] = url;
@@ -192,6 +242,90 @@
       covers = next;
     } catch {
       // Cover refresh failure is not fatal.
+    }
+  }
+
+  function recordWatchError(message: string) {
+    const existing = jobs.find(
+      (j) => j.kind === "watch" && j.status === "error" && j.errors.includes(message),
+    );
+    if (existing) {
+      updateJob(existing.id, { detail: `Still failing — retrying every 5 seconds` });
+      return;
+    }
+    const jobId = startJob("watch", "Watch folder import failed", "Retrying every 5 seconds");
+    addJobError(jobId, message);
+    finishJob(jobId, undefined, "error");
+  }
+
+  async function maybeAutoFetch(candidates: Book[]) {
+    if (candidates.length === 0) {
+      return;
+    }
+    let enabled = false;
+    try {
+      enabled = Boolean((await api.getSettings()).auto_fetch_metadata);
+    } catch {
+      enabled = false;
+    }
+    if (!enabled) {
+      return;
+    }
+    const eligible = candidates.filter(needsAutoFetch);
+    if (eligible.length === 0) {
+      return;
+    }
+    const jobId = startJob(
+      "auto-fetch",
+      "Auto-fetching metadata",
+      "Starting…",
+      eligible.length,
+    );
+    const touched = new Set<string>();
+    try {
+      const summary = await runAutoFetch(
+        eligible,
+        {
+          fetchMetadata: (id) => api.fetchMetadata(id),
+          updateBook: (id, patch) => api.updateBook(id, patch),
+          applyCoverUrl: (id, url) => api.applyCoverUrl(id, url),
+        },
+        (progress) => {
+          const suffix =
+            progress.outcome === "error"
+              ? ` — ${progress.message ?? "failed"}`
+              : progress.outcome === "skipped"
+                ? ` — ${progress.message ?? "skipped"}`
+                : " — filled";
+          updateJob(jobId, {
+            done: progress.index,
+            detail: `${progress.index} of ${progress.total} — ${progress.book.meta.title}${suffix}`,
+          });
+          if (progress.outcome === "error") {
+            addJobError(jobId, `“${progress.book.meta.title}”: ${progress.message ?? "failed"}`);
+          } else if (progress.outcome === "filled") {
+            touched.add(progress.book.id);
+          }
+        },
+      );
+      await refreshBooks();
+      for (const id of touched) {
+        await refreshCover(id);
+      }
+      const parts = [`Filled ${summary.filled} of ${eligible.length} book${eligible.length === 1 ? "" : "s"}`];
+      if (summary.skipped > 0) {
+        parts.push(`${summary.skipped} skipped`);
+      }
+      if (summary.failed > 0) {
+        parts.push(`${summary.failed} failed`);
+      }
+      finishJob(jobId, `${parts.join(", ")}.`, summary.failed > 0 ? "error" : "done");
+      if (summary.filled > 0) {
+        notify(`Auto-fetched metadata for ${summary.filled} book${summary.filled === 1 ? "" : "s"}.`);
+      }
+    } catch (e) {
+      addJobError(jobId, e instanceof Error ? e.message : String(e));
+      finishJob(jobId, "Auto-fetch stopped unexpectedly", "error");
     }
   }
 
@@ -205,6 +339,9 @@
   }
 
   async function startNewLibrary() {
+    if (importing) {
+      return;
+    }
     try {
       const dir = await pickDirectory();
       if (!dir) {
@@ -248,55 +385,75 @@
   }
 
   async function runCalibreImport(source: string, destination: string) {
-    const outcome = await api.importCalibre(source, destination);
-    if (outcome.imported === 0) {
-      throw new Error(
-        outcome.skipped > 0
-          ? `No books could be imported from that calibre folder (${outcome.skipped} skipped).`
-          : "No books were found in that calibre folder — is it your calibre library?",
-      );
+    if (importing) {
+      return;
     }
-    libraryPath = destination;
-    replaceBooks(outcome.books);
-    await loadCovers();
-    const parts = [
-      `Imported ${outcome.imported} book${outcome.imported === 1 ? "" : "s"} from calibre`,
-    ];
-    if (outcome.auto_fetched > 0) {
-      parts.push(`filled in metadata for ${outcome.auto_fetched}`);
+    importing = "Importing from Calibre…";
+    const jobId = startJob("import", "Importing from Calibre", source, null);
+    try {
+      const outcome = await api.importCalibre(source, destination);
+      if (outcome.imported === 0) {
+        throw new Error(
+          outcome.skipped > 0
+            ? `No books could be imported from that calibre folder (${outcome.skipped} skipped).`
+            : "No books were found in that calibre folder — is it your calibre library?",
+        );
+      }
+      libraryPath = destination;
+      replaceBooks(outcome.books);
+      await loadCovers();
+      const parts = [
+        `Imported ${outcome.imported} book${outcome.imported === 1 ? "" : "s"} from calibre`,
+      ];
+      if (outcome.skipped > 0) {
+        parts.push(`${outcome.skipped} skipped`);
+      }
+      finishJob(jobId, `${parts.join(", ")}.`);
+      notify(`${parts.join(", ")}.`);
+      calibreSource = null;
+      void maybeAutoFetch(outcome.books);
+    } catch (e) {
+      finishJob(jobId, `Import failed: ${String(e)}`, "error");
+      throw e;
+    } finally {
+      importing = null;
     }
-    if (outcome.skipped > 0) {
-      parts.push(`${outcome.skipped} skipped`);
-    }
-    notify(`${parts.join(", ")}.`);
-    calibreSource = null;
-  }
-
-  function importNotice(prefix: string, fileCount: number, autoFetched: number) {
-    let text = `${prefix} ${fileCount} file${fileCount === 1 ? "" : "s"}.`;
-    if (autoFetched > 0) {
-      text += ` Filled in metadata for ${autoFetched} book${autoFetched === 1 ? "" : "s"}.`;
-    }
-    return text;
   }
 
   async function importPaths(paths: string[]) {
-    if (paths.length === 0) {
+    if (paths.length === 0 || importing) {
       return;
     }
+    importing = `Importing ${paths.length} file${paths.length === 1 ? "" : "s"}…`;
+    const jobId = startJob(
+      "import",
+      "Importing files",
+      `${paths.length} file${paths.length === 1 ? "" : "s"}`,
+      null,
+    );
     try {
+      const before = new Set(books.map((b) => b.id));
       const outcome = await api.importFiles(paths);
       replaceBooks(outcome.books);
       await loadCovers();
-      notify(importNotice("Imported", paths.length, outcome.auto_fetched));
+      const added = outcome.books.filter((b) => !before.has(b.id));
+      finishJob(jobId, `Imported ${paths.length} file${paths.length === 1 ? "" : "s"}.`);
+      notify(`Imported ${paths.length} file${paths.length === 1 ? "" : "s"}.`);
+      void maybeAutoFetch(added);
     } catch (e) {
       // A failed file can still leave earlier files imported; refresh then report.
       await refreshBooks();
+      finishJob(jobId, `Import failed: ${String(e)}`, "error");
       fail(String(e));
+    } finally {
+      importing = null;
     }
   }
 
   async function importBooks() {
+    if (importing) {
+      return;
+    }
     try {
       const paths = await pickFiles();
       await importPaths(paths);
@@ -306,23 +463,33 @@
   }
 
   async function importFolder() {
+    if (importing) {
+      return;
+    }
     try {
       const dir = await pickDirectory();
       if (!dir) {
         return;
       }
-      const outcome = await api.importFolder(dir);
-      replaceBooks(outcome.books);
-      await loadCovers();
-      notify(
-        `Imported books from the folder.${
-          outcome.auto_fetched > 0
-            ? ` Filled in metadata for ${outcome.auto_fetched} book${outcome.auto_fetched === 1 ? "" : "s"}.`
-            : ""
-        }`,
-      );
+      importing = "Importing folder…";
+      const jobId = startJob("import", "Importing folder", dir, null);
+      const before = new Set(books.map((b) => b.id));
+      try {
+        const outcome = await api.importFolder(dir);
+        replaceBooks(outcome.books);
+        await loadCovers();
+        const added = outcome.books.filter((b) => !before.has(b.id));
+        finishJob(jobId, `Imported books from the folder.`);
+        notify("Imported books from the folder.");
+        void maybeAutoFetch(added);
+      } catch (e) {
+        await refreshBooks();
+        finishJob(jobId, `Import failed: ${String(e)}`, "error");
+        fail(String(e));
+      } finally {
+        importing = null;
+      }
     } catch (e) {
-      await refreshBooks();
       fail(String(e));
     }
   }
@@ -374,6 +541,10 @@
       if (dialogOpen) {
         return;
       }
+      if (showActivity) {
+        showActivity = false;
+        return;
+      }
       if (selected.size > 0) {
         clearSelection();
       }
@@ -418,6 +589,7 @@
     query = "";
     selectedFormats = [];
     selectedTags = [];
+    selectedSeries = [];
   }
 
   function openRemove(ids: string[]) {
@@ -434,7 +606,7 @@
     }
     try {
       replaceBooks(await api.deleteBooks(ids));
-      notify(`Removed ${ids.length} book${ids.length === 1 ? "" : "s"} to the library trash.`);
+      notify(`Removed ${ids.length} book${ids.length === 1 ? "" : "s"} to Trash.`);
     } catch (e) {
       fail(`Remove failed: ${String(e)}`);
     }
@@ -711,11 +883,16 @@
     bind:query
     bind:searchbar
     showActions={Boolean(libraryPath) && !loading}
+    busy={importing !== null}
+    activityCount={runningJobs.length}
+    activityRunning={runningJobs.length > 0}
     onaddfiles={importBooks}
     onaddfolder={importFolder}
     oncalibre={() => void importFromCalibre()}
     onduplicates={() => void openDuplicates()}
     onsettings={() => void openSettings("general")}
+    ontrash={() => (showTrash = true)}
+    onactivity={() => (showActivity = !showActivity)}
   />
 
   {#if loading}
@@ -761,13 +938,15 @@
     <ContextBar
       selectedCount={selected.size}
       totalVisible={visibleBooks.length}
-      canSend={selectedBooks.length === 1 && SENDABLE_FORMATS.includes(selectedBooks[0]?.formats[0]?.ext ?? "")}
+      canSend={selectedBooks.length === 1 && SENDABLE_FORMATS.includes(preferredFormat(selectedBooks[0]) ?? "")}
       bind:sort={sortKey}
       bind:dir={sortDir}
       formats={facets.formats}
       tags={facets.tags}
+      series={facets.series}
       bind:selectedFormats
       bind:selectedTags
+      bind:selectedSeries
       onedit={startContextEdit}
       onfetch={startContextFetch}
       onsend={() => {
@@ -783,8 +962,12 @@
     />
     {#if visibleBooks.length === 0}
       <div class="no-results" data-testid="no-results">
-        <p>No books match the current filters.</p>
-        <button onclick={clearFilters}>Clear filters</button>
+        <p>
+          {query.trim() !== ""
+            ? `No books match “${query.trim()}”.`
+            : "No books match the current filters."}
+        </p>
+        <button onclick={clearFilters}>Clear search and filters</button>
       </div>
     {:else}
       <div class="library-layout">
@@ -794,6 +977,7 @@
             {covers}
             {selected}
             sendingId={sendingId}
+            viewKey={gridViewKey}
             onopen={openBook}
             onsend={beginSend}
             onedit={openEdit}
@@ -882,5 +1066,29 @@
     <ShortcutSheet onclose={() => (shortcutsOpen = false)} />
   {/if}
 </main>
+
+{#if showActivity}
+  <ActivityPanel onclose={() => (showActivity = false)} />
+{/if}
+
+{#if importing}
+  <div class="busy-overlay" role="status" aria-live="polite" data-testid="import-overlay">
+    <div class="busy-card">
+      <span class="busy-spinner"><Icon name="spinner" size={22} /></span>
+      <p class="busy-title">{importing}</p>
+      <p class="hint">You can't start another import until this finishes.</p>
+    </div>
+  </div>
+{/if}
+
+{#if showTrash}
+  <TrashDialog
+    onrestored={(next) => {
+      replaceBooks(next);
+      void loadCovers();
+    }}
+    onclose={() => (showTrash = false)}
+  />
+{/if}
 
 <ToastHost />

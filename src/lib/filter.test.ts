@@ -28,6 +28,7 @@ describe("applyView search", () => {
     query,
     formats: [] as string[],
     tags: [] as string[],
+    series: [] as string[],
     sort: "title" as const,
     dir: "asc" as const,
   });

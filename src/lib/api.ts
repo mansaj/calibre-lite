@@ -11,6 +11,7 @@ import type {
   KindleSettings,
   KindleSettingsView,
   MetaPatch,
+  TrashEntry,
 } from "./filter";
 
 export const getLibraryPath = () => invoke<string | null>("library_path");
@@ -50,8 +51,8 @@ export const sendToKindleUsb = (id: string, ext: string) =>
   invoke<string>("send_to_kindle_usb", { id, ext });
 export const convertToKindle = (id: string) =>
   invoke<Book>("convert_to_kindle", { id });
-export const coverDataUrl = (id: string) =>
-  invoke<string | null>("cover_data_url", { id });
+export const coverThumbUrl = (id: string) =>
+  invoke<string | null>("cover_thumb_url", { id });
 export const getKindleSettings = () =>
   invoke<KindleSettingsView>("get_kindle_settings");
 export const saveKindleSettings = (
@@ -62,3 +63,6 @@ export const testSmtp = (settings: KindleSettings, password: string | null) =>
   invoke<void>("test_smtp", { settings, password });
 export const sendToKindle = (bookId: string, ext: string) =>
   invoke<void>("send_to_kindle", { bookId, ext });
+export const listTrash = () => invoke<TrashEntry[]>("list_trash");
+export const restoreTrash = (entry: string) => invoke<Book[]>("restore_trash", { entry });
+export const emptyTrash = () => invoke<number>("empty_trash");

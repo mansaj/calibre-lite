@@ -8,6 +8,8 @@
     selected,
     sendingId = null,
     loading = false,
+    viewKey = "",
+    batchSize = 60,
     onopen,
     onsend,
     onedit,
@@ -20,6 +22,8 @@
     selected: Set<string>;
     sendingId?: string | null;
     loading?: boolean;
+    viewKey?: string;
+    batchSize?: number;
     onopen: (book: Book) => void;
     onsend: (book: Book, ext: string) => void;
     onedit: (book: Book) => void;
@@ -29,6 +33,37 @@
   } = $props();
 
   const multiSelected = $derived(selected.size > 1);
+  let visibleCount = $state(batchSize);
+  let sentinel: HTMLDivElement | undefined = $state();
+  const shown = $derived(Math.min(visibleCount, books.length));
+  const visible = $derived(books.slice(0, shown));
+  const remaining = $derived(books.length - shown);
+
+  // A new view (query, filters, sort) starts again from the first batch.
+  $effect(() => {
+    viewKey;
+    visibleCount = batchSize;
+  });
+
+  function loadMore() {
+    visibleCount = Math.min(books.length, visibleCount + batchSize);
+  }
+
+  $effect(() => {
+    if (typeof IntersectionObserver === "undefined" || !sentinel || remaining <= 0) {
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          loadMore();
+        }
+      },
+      { rootMargin: "600px 0px" },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  });
 </script>
 
 {#if loading}
@@ -43,7 +78,7 @@
   </section>
 {:else}
   <section class="grid" aria-label="Library" role="listbox" aria-multiselectable="true">
-    {#each books as book (book.id)}
+    {#each visible as book (book.id)}
       <BookCard
         {book}
         coverUrl={covers[book.id] ?? null}
@@ -59,4 +94,17 @@
       />
     {/each}
   </section>
+  {#if books.length > 0}
+    <div class="grid-foot">
+      <p class="hint" data-testid="grid-status" aria-live="polite">
+        Showing {shown} of {books.length}
+      </p>
+      {#if remaining > 0}
+        <button data-testid="show-more" onclick={loadMore}>
+          Show more books ({remaining} left)
+        </button>
+      {/if}
+      <div class="grid-sentinel" bind:this={sentinel} aria-hidden="true"></div>
+    </div>
+  {/if}
 {/if}

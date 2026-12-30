@@ -326,9 +326,15 @@ pub fn run() {
                 {
                     continue;
                 }
-                if let Ok(Some(books)) = svc.watch_poll() {
-                    use tauri::Emitter;
-                    let _ = handle.emit("library-changed", books);
+                use tauri::Emitter;
+                match svc.watch_poll() {
+                    Ok(Some(books)) => {
+                        let _ = handle.emit("library-changed", books);
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        let _ = handle.emit("watch-error", e.to_string());
+                    }
                 }
             });
             Ok(())

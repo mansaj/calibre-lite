@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.0 — 2026-12-29 Library at Scale, Background Activity and Trash
+
+**Fixes and transparency**
+- **Import feedback**: a blocking overlay (“Importing N files…”) with a spinner appears while an import runs, the Add books button is disabled and repeated clicks/drops are ignored until it finishes.
+- **Metadata fetch rate limits**: search requests to the same host are paced (~1 request per 1.1 s), HTTP 429/503 responses are retried up to 3 times honoring `Retry-After` with exponential backoff, Google Books stays the fallback only when Open Library is empty, and persistent limiting reports a readable message instead of a raw 429.
+- **Activity panel** in the app bar (badge + spinner while jobs run): import jobs, watch-folder imports and failures, and **auto-fetch as a real background job** with a progress bar (“4 of 12 — Title”), per-book error list and an applied/skipped/failed summary. Auto-fetch no longer blocks imports (the backend stops fetching inline) and still fills only empty fields for unknown-author imports.
+- **Watch folder transparency**: successful imports create an Activity entry naming the books; failed polls emit an error shown under a deduplicated “Watch folder import failed” job (retrying every 5 s) instead of failing silently.
+
+**Performance, search and organization**
+- **Cover thumbnails**: covers are decoded once into 480 px JPEG thumbnails cached in `.calibre-lite/thumbs/` (fingerprinted by size+mtime, old files pruned, safe fallback for corrupt/oversized images); the UI no longer ships full-size base64 images.
+- **Progressive grid**: 60-card batches with an intersection sentinel plus a “Show more books” button, “Showing X of Y”, reset on any query/filter/sort change.
+- **Search language**: plain terms match every metadata field; `title:`, `author:`, `series:`, `tag:`, `publisher:`, `language:`, `isbn:`, `year:`, `format:`/`ext:` operators, quoted phrases, and `is:no-cover | no-year | unknown-author | no-tags | no-series | no-isbn` gap filters; shortcut sheet lists examples.
+- **Sort and facets**: Year sort (missing last), Series sort respects `series_index` (missing index last), Series filter chips in the toolbar, Clear filters resets query + formats + tags + series, no-results shows the active query.
+- **Trash view**: new `list_trash` / `restore_trash` / `empty_trash` core, service and command API with trash manifests (book id, timestamp, reason removed/merged) and legacy folder fallback; overflow menu **Trash…** lists entries with formats/size/date, restores them (original id or `<id>-rN` when occupied), and permanently empties Trash only after an explicit confirmation.
+
 ## 0.4.0 — 2026-12-29 Studio UI and Metadata Workspace
 
 - **New look, same library**: token-based design system (light + dark) with bundled Lora/Raleway fonts, one app bar (wordmark, `/` search, **Add books** split menu, overflow menu), a single contextual toolbar, 2:3 card grid with hover quick actions, a details drawer shown only for a single selected book, toast success notices and persistent dismissible error alerts, skeleton loading, and a restyled two-path first-run screen.

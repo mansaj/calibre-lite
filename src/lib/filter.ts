@@ -120,3 +120,14 @@ export function preferredFormat(book: Book): string | null {
 export function bookTags(book: Book): string[] {
   return book.meta.tags ?? [];
 }
+
+export interface TrashEntry {
+  entry: string;
+  book_id: string;
+  title: string;
+  author: string;
+  formats: string[];
+  bytes: number;
+  trashed_at: number;
+  reason: string;
+}

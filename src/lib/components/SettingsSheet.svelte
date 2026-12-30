@@ -186,8 +186,9 @@
           </button>
         </div>
         <p class="hint">
-          For newly imported books with no author, fill empty fields from the top Open Library or
-          Google Books candidate. Existing values are never overwritten.
+          Runs in the background for newly imported books with no author, one book at a time.
+          Empty fields are filled from the top candidate; existing values are never overwritten.
+          Open the Activity panel in the app bar to follow progress and errors.
         </p>
       </section>
       <section class="field">
@@ -199,7 +200,10 @@
             <button onclick={stopWatching}>Stop watching</button>
           </div>
         {:else}
-          <p class="hint">Import new book files dropped into a folder automatically.</p>
+          <p class="hint">
+            Import new book files dropped into a folder automatically. Imports and errors appear
+            in the Activity panel in the app bar.
+          </p>
           <div class="actions" style="justify-content: flex-start">
             <button onclick={chooseWatchFolder}><span class="btn-icon-label"><Icon name="folder" size={14} /> Choose folder…</span></button>
           </div>
