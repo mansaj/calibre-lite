@@ -5,6 +5,7 @@
   let {
     query = $bindable(""),
     showActions = false,
+    showAdd = true,
     busy = false,
     activityCount = 0,
     activityRunning = false,
@@ -19,6 +20,7 @@
   }: {
     query?: string;
     showActions?: boolean;
+    showAdd?: boolean;
     busy?: boolean;
     activityCount?: number;
     activityRunning?: boolean;
@@ -50,6 +52,7 @@
       <button
         class="icon-btn activity-button {activityRunning ? 'is-running' : ''}"
         aria-label={activityCount > 0 ? `Activity, ${activityCount} background job${activityCount === 1 ? "" : "s"}` : "Activity"}
+        title="Activity: imports, watch folder and auto-fetch jobs"
         aria-expanded={false}
         onclick={onactivity}
       >
@@ -61,26 +64,29 @@
           <span class="activity-badge" aria-hidden="true">{activityCount}</span>
         {/if}
       </button>
-      <button
-        class="primary"
-        aria-haspopup="menu"
-        aria-expanded={addOpen}
-        disabled={busy}
-        onclick={(e) => {
-          e.stopPropagation();
-          addOpen = !addOpen;
-          moreOpen = false;
-        }}
-      >
-        <span class="btn-icon-label">
-          <Icon name={busy ? "spinner" : "plus"} size={16} />
-          {busy ? "Working…" : "Add books"}
-          {#if !busy}<Icon name="chevron" size={14} />{/if}
-        </span>
-      </button>
+      {#if showAdd}
+        <button
+          class="primary"
+          aria-haspopup="menu"
+          aria-expanded={addOpen}
+          disabled={busy}
+          onclick={(e) => {
+            e.stopPropagation();
+            addOpen = !addOpen;
+            moreOpen = false;
+          }}
+        >
+          <span class="btn-icon-label">
+            <Icon name={busy ? "spinner" : "plus"} size={16} />
+            {busy ? "Working…" : "Add books"}
+            {#if !busy}<Icon name="chevron" size={14} />{/if}
+          </span>
+        </button>
+      {/if}
       <button
         class="icon-btn"
         aria-label="More actions"
+        title="More actions"
         aria-haspopup="menu"
         aria-expanded={moreOpen}
         onclick={(e) => {

@@ -4,6 +4,7 @@
 
   let {
     books,
+    totalBooks = null,
     covers,
     selected,
     sendingId = null,
@@ -18,6 +19,7 @@
     oncheck,
   }: {
     books: Book[];
+    totalBooks?: number | null;
     covers: Record<string, string>;
     selected: Set<string>;
     sendingId?: string | null;
@@ -95,10 +97,13 @@
     {/each}
   </section>
   {#if books.length > 0}
+    {@const libraryTotal = totalBooks ?? books.length}
     <div class="grid-foot">
-      <p class="hint" data-testid="grid-status" aria-live="polite">
-        Showing {shown} of {books.length}
-      </p>
+      {#if remaining > 0 || books.length < libraryTotal || libraryTotal > batchSize}
+        <p class="hint" data-testid="grid-status" aria-live="polite">
+          Showing {shown} of {libraryTotal}
+        </p>
+      {/if}
       {#if remaining > 0}
         <button data-testid="show-more" onclick={loadMore}>
           Show more books ({remaining} left)

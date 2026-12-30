@@ -43,7 +43,7 @@ describe("BookGrid", () => {
   it("shows the count without a Show more button for small libraries", () => {
     render(BookGrid, { props: props(makeBooks(3)) });
     expect(screen.getAllByTestId("book-card")).toHaveLength(3);
-    expect(screen.getByTestId("grid-status").textContent).toContain("Showing 3 of 3");
+    expect(screen.queryByTestId("grid-status")).toBeNull();
     expect(screen.queryByTestId("show-more")).toBeNull();
   });
 });

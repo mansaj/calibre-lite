@@ -883,6 +883,7 @@
     bind:query
     bind:searchbar
     showActions={Boolean(libraryPath) && !loading}
+    showAdd={books.length > 0 || importing !== null}
     busy={importing !== null}
     activityCount={runningJobs.length}
     activityRunning={runningJobs.length > 0}
@@ -931,13 +932,14 @@
       </div>
     </section>
   {:else if books.length === 0}
-    <div id="library">
+    <div id="library" class="empty-wrap">
       <EmptyState onImport={importBooks} onImportFolder={importFolder} />
     </div>
   {:else}
     <ContextBar
       selectedCount={selected.size}
       totalVisible={visibleBooks.length}
+      allSelected={visibleBooks.length > 0 && visibleBooks.every((b) => selected.has(b.id))}
       canSend={selectedBooks.length === 1 && SENDABLE_FORMATS.includes(preferredFormat(selectedBooks[0]) ?? "")}
       bind:sort={sortKey}
       bind:dir={sortDir}
@@ -958,7 +960,13 @@
       }}
       onremove={() => openRemove([...selected])}
       onclear={clearSelection}
-      onselectall={selectAllVisible}
+      onselectall={() => {
+        if (visibleBooks.length > 0 && visibleBooks.every((b) => selected.has(b.id))) {
+          clearSelection();
+        } else {
+          selectAllVisible();
+        }
+      }}
     />
     {#if visibleBooks.length === 0}
       <div class="no-results" data-testid="no-results">
@@ -974,6 +982,7 @@
         <div class="library-content" id="library">
           <BookGrid
             books={visibleBooks}
+            totalBooks={books.length}
             {covers}
             {selected}
             sendingId={sendingId}

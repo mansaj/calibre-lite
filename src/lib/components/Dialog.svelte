@@ -12,7 +12,7 @@
   }: {
     title: string;
     onclose: () => void;
-    size?: "sm" | "md" | "lg";
+    size?: "sm" | "md" | "lg" | "xl";
     dismissible?: boolean;
     children?: Snippet;
     footer?: Snippet;

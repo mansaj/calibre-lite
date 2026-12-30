@@ -5,6 +5,7 @@
   let {
     selectedCount = 0,
     totalVisible = 0,
+    allSelected = false,
     canSend = false,
     sort = $bindable<SortKey>("title"),
     dir = $bindable<SortDir>("asc"),
@@ -23,6 +24,7 @@
   }: {
     selectedCount?: number;
     totalVisible?: number;
+    allSelected?: boolean;
     canSend?: boolean;
     sort?: SortKey;
     dir?: SortDir;
@@ -64,13 +66,25 @@
         <option value="year">Year</option>
       </select>
     </label>
-    <button class="icon-btn" aria-label="Toggle sort direction" onclick={() => (dir = dir === "asc" ? "desc" : "asc")}>
+    <button
+      class="icon-btn sort-dir"
+      aria-label={dir === "asc" ? "Sort direction ascending, click for descending" : "Sort direction descending, click for ascending"}
+      title={dir === "asc" ? "Ascending" : "Descending"}
+      onclick={() => (dir = dir === "asc" ? "desc" : "asc")}
+    >
       <Icon name="sort" size={16} />
       <span class="hint">{dir === "asc" ? "A–Z" : "Z–A"}</span>
     </button>
     <div class="filter-scroll">
     {#if formats.length > 0}
       <div class="filter-group" role="group" aria-label="Filter by format">
+        <button
+          class="chip"
+          aria-pressed={selectedFormats.length === 0}
+          onclick={() => (selectedFormats = [])}
+        >
+          All
+        </button>
         {#each formats as fmt (fmt)}
           <button
             class="chip"
@@ -123,6 +137,8 @@
     <span class="result-count" data-testid="result-count">
       {totalVisible} book{totalVisible === 1 ? "" : "s"}
     </span>
-    <button class="ghost" onclick={onselectall}><span class="btn-icon-label"><Icon name="check" size={14} /> Select all</span></button>
+    <button class="ghost select-toggle" onclick={onselectall}>
+      <span class="btn-icon-label"><Icon name="check" size={14} /> {allSelected ? "Clear selection" : "Select all"}</span>
+    </button>
   {/if}
 </div>

@@ -33,7 +33,25 @@ impl Library {
         let meta_dir = root.join(META_DIR);
         fs::create_dir_all(&meta_dir)?;
         let index = Index::open(&meta_dir.join(INDEX_FILE))?;
-        Ok(Self { root, index })
+        let mut library = Self { root, index };
+        // A fresh/rebuilt index over an existing folder of books must be repopulated
+        // from the sidecars, otherwise an upgrade or schema change shows an empty library.
+        if library.index.list_books()?.is_empty() && library.has_book_dirs() {
+            library.rebuild_index()?;
+        }
+        Ok(library)
+    }
+
+    fn has_book_dirs(&self) -> bool {
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return false;
+        };
+        entries.flatten().any(|entry| {
+            let path = entry.path();
+            path.is_dir()
+                && !entry.file_name().to_string_lossy().starts_with('.')
+                && path.join(SIDECAR_FILE).is_file()
+        })
     }
 
     /// The library folder.
